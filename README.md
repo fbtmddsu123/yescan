@@ -6,7 +6,7 @@
 
 ## 주요 기능
 
-- **실시간 카메라 바코드 스캔** — `html5-qrcode`(unpkg CDN)로 후면 카메라에서 EAN-13 / EAN-8 / UPC-A / CODE128 인식. 체크디지트 검증, 플래시·줌 지원(기기 지원 시), 카메라 권한 거부/미지원 안내.
+- **실시간 카메라 바코드 스캔** — `html5-qrcode`(unpkg CDN)로 후면 카메라에서 EAN-13 / EAN-8 / UPC-A / CODE128 인식. 라벨로 후면 카메라를 우선 선택(Android `camera2 0, facing back` 우선, 라벨이 없으면 `facingMode: { exact: "environment" }` → `environment` 폴백), 스캔 중 **카메라 전환** 버튼으로 렌즈/전면·후면 순환. 체크디지트 검증, 플래시·줌 지원(기기 지원 시), 카메라 권한 거부/미지원 안내.
 - **수동 입력 + 샘플 4종** — 바코드 숫자 직접 입력, 인기 일본 상품 샘플(포키·로이즈 나마초코·이치란 라멘 컵·비오레 UV) 원탭 조회.
 - **일본 상품 정보 조회** — Open Food Facts API v2 (`https://world.openfoodfacts.org/api/v2/product/{barcode}.json`) 실시간 조회.
   - DB에 없는 잡화·뷰티·피규어는 바코드 번호 그대로 **Google / Yahoo! JAPAN / 라쿠텐 / Amazon JP** 검색 버튼 + 확인한 상품명 붙여넣기.

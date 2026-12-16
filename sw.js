@@ -4,7 +4,7 @@
    - 같은 출처 GET 요청: 캐시 우선 + 백그라운드 갱신(stale-while-revalidate)
    - 외부 API(Open Food Facts / 환율 / Yahoo / 이미지) 요청: 네트워크에 그대로 위임
    ========================================================= */
-const CACHE_VERSION = 'yenscan-shell-v1.0.0';
+const CACHE_VERSION = 'yenscan-shell-v1.0.1';
 const APP_SHELL = [
   './',
   './index.html',

@@ -148,8 +148,19 @@
     running: false,
     locked: false,
     torchOn: false,
+    starting: false,
+    switching: false,
     stopChain: Promise.resolve(),
+    session: 0,
+    cameras: [],
+    cameraIndex: -1,
+    activeMode: '',
+    activeLabel: '',
   };
+
+  // 카메라 라벨 판별 (Android Chrome: "camera2 0, facing back" / iOS: "Back Camera" / 한·일 표기 포함)
+  const REAR_LABEL_RE = /(back|rear|environment|outer|facing[\s_-]*back|후면|외부|背面|後\s?카메라|후방)/i;
+  const FRONT_LABEL_RE = /(front|facing[\s_-]*front|user|전면|앞면|前面|전방)/i;
 
   /* =========================================================
      설정 / 테마
@@ -510,6 +521,11 @@
     els.btnTorch.hidden = true;
     els.btnTorch.textContent = '플래시 켜기';
     els.btnTorch.setAttribute('aria-pressed', 'false');
+    if (els.btnSwitchCamera) {
+      els.btnSwitchCamera.hidden = false;
+      els.btnSwitchCamera.disabled = false;
+      els.btnSwitchCamera.title = '다음 카메라로 전환';
+    }
     els.zoomWrap.hidden = true;
     els.btnStopScan.hidden = false;
     scanner.torchOn = false;
@@ -519,6 +535,7 @@
     scanner.running = false;
     scanner.locked = false;
     scanner.torchOn = false;
+    scanner.session += 1;
     const inst = scanner.instance;
     scanner.instance = null;
     scanner.stopChain = scanner.stopChain.then(async () => {
@@ -531,8 +548,123 @@
     return scanner.stopChain;
   }
 
-  async function startScanner() {
-    if (scanner.running) return;
+  // 라벨에 후면 표시가 있는 카메라 중 기본 후면(광각)을 우선 선택
+  // Android Chrome은 "camera2 0, facing back"(기본 후면) · "camera2 2, facing back"(초광각) 등으로 노출됨
+  function pickRearCameraIndex(cams) {
+    if (!Array.isArray(cams)) return -1;
+    const rearIndexes = [];
+    cams.forEach((cam, idx) => {
+      if (REAR_LABEL_RE.test(String((cam && cam.label) || ''))) rearIndexes.push(idx);
+    });
+    if (!rearIndexes.length) return -1;
+    const zero = rearIndexes.find((idx) => /camera2\s*0\b/i.test(String(cams[idx].label || '')));
+    if (zero !== undefined) return zero;
+    let best = -1;
+    let bestNum = Infinity;
+    for (const idx of rearIndexes) {
+      const m = /camera2\s*(\d+)/i.exec(String(cams[idx].label || ''));
+      if (m) {
+        const n = Number(m[1]);
+        if (n < bestNum) { bestNum = n; best = idx; }
+      }
+    }
+    if (best >= 0) return best;
+    return rearIndexes[0];
+  }
+
+  // 카메라 시도 순서 구성
+  // - 후면 라벨을 찾으면 그 deviceId 우선
+  // - 라벨이 비었거나 후면 판별이 안 되면 facingMode exact environment → environment → deviceId 순 (전면은 마지막)
+  function buildCameraAttempts(cams, preferredIndex) {
+    const attempts = [];
+    const seen = new Set();
+    const base = () => ({
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    });
+    const addDevice = (idx) => {
+      if (idx == null || idx < 0 || idx >= cams.length || seen.has('d' + idx)) return;
+      const cam = cams[idx];
+      const deviceId = cam && cam.id ? String(cam.id) : '';
+      if (!deviceId) return;
+      seen.add('d' + idx);
+      attempts.push({
+        mode: 'device',
+        cameraIndex: idx,
+        label: String((cam && cam.label) || ''),
+        arg: deviceId,
+        videoConstraints: { deviceId: { exact: deviceId }, ...base() },
+      });
+    };
+    const addFacing = (facingMode) => {
+      const key = 'f' + JSON.stringify(facingMode);
+      if (seen.has(key)) return;
+      seen.add(key);
+      attempts.push({
+        mode: typeof facingMode === 'object' ? 'facing-exact' : 'facing',
+        cameraIndex: -1,
+        label: '',
+        arg: { facingMode },
+        videoConstraints: { facingMode, ...base() },
+      });
+    };
+
+    const rearIdx = pickRearCameraIndex(cams);
+    if (typeof preferredIndex === 'number' && cams[preferredIndex]) {
+      addDevice(preferredIndex);
+    } else if (rearIdx >= 0) {
+      addDevice(rearIdx);
+    }
+
+    // 후면을 라벨로 못 찾았을 때는 deviceId보다 facingMode exact environment를 먼저 시도
+    addFacing({ exact: 'environment' });
+    addFacing('environment');
+
+    // 그래도 실패하면 나머지 카메라들 (전면 라벨은 뒤로)
+    const rest = cams.map((_, i) => i).filter((i) => !seen.has('d' + i) && cams[i] && cams[i].id);
+    rest.sort((a, b) => {
+      const af = FRONT_LABEL_RE.test(String(cams[a].label || '')) ? 1 : 0;
+      const bf = FRONT_LABEL_RE.test(String(cams[b].label || '')) ? 1 : 0;
+      return af - bf;
+    });
+    rest.forEach(addDevice);
+
+    if (!attempts.length) addFacing('user');
+    return attempts;
+  }
+
+  async function startScannerAttempt(attempt) {
+    const formats = [
+      Html5QrcodeSupportedFormats.EAN_13,
+      Html5QrcodeSupportedFormats.EAN_8,
+      Html5QrcodeSupportedFormats.UPC_A,
+      Html5QrcodeSupportedFormats.CODE_128,
+    ];
+    const inst = new Html5Qrcode('reader', {
+      formatsToSupport: formats,
+      useBarCodeDetectorIfSupported: true,
+      verbose: false,
+    });
+    scanner.instance = inst;
+    const config = {
+      fps: 12,
+      qrbox: (vw, vh) => {
+        const w = Math.floor(Math.min(vw * 0.86, 340));
+        const h = Math.floor(Math.min(w * 0.5, vh * 0.5));
+        return { width: Math.max(140, w), height: Math.max(80, h) };
+      },
+      aspectRatio: 1.3333,
+      disableFlip: true,
+      // html5-qrcode는 config.videoConstraints가 있으면 첫 인자(cameraIdOrConfig) 대신 이것을 그대로 getUserMedia에 넘김
+      videoConstraints: attempt.videoConstraints,
+    };
+    await inst.start(attempt.arg, config, onScanSuccess, () => { /* 프레임마다 발생하는 미인식 콜백 무시 */ });
+    return inst;
+  }
+
+  async function startScanner(opts = {}) {
+    if (scanner.running || scanner.starting) return;
+    if (scanner.switching && !opts.fromSwitch) return;
     if (typeof Html5Qrcode === 'undefined' || typeof Html5QrcodeSupportedFormats === 'undefined') {
       setScannerStatus('스캐너 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 새로고침해 주세요.', 'error');
       return;
@@ -546,54 +678,60 @@
       return;
     }
 
+    scanner.starting = true;
     els.btnStartScan.disabled = true;
-    setScannerStatus('카메라 권한을 확인하는 중…');
+    setScannerStatus(opts.switching ? '카메라를 전환하는 중…' : '카메라 권한을 확인하는 중…');
+    const session = scanner.session;
     await scanner.stopChain;
 
     try {
       const cams = await Html5Qrcode.getCameras();
+      if (session !== scanner.session) return; // 시작 중 중지/탭 이동됨
       if (!cams || cams.length === 0) {
         const err = new Error('no camera');
         err.name = 'NotFoundError';
         throw err;
       }
-      const back = cams.find((c) => /back|rear|environment|背面|後|outer/i.test(c.label || ''))
-        || (cams.length > 1 ? cams[cams.length - 1] : cams[0]);
+      scanner.cameras = cams;
 
-      const formats = [
-        Html5QrcodeSupportedFormats.EAN_13,
-        Html5QrcodeSupportedFormats.EAN_8,
-        Html5QrcodeSupportedFormats.UPC_A,
-        Html5QrcodeSupportedFormats.CODE_128,
-      ];
-
-      const inst = new Html5Qrcode('reader', {
-        formatsToSupport: formats,
-        useBarCodeDetectorIfSupported: true,
-        verbose: false,
-      });
-      scanner.instance = inst;
-
-      const config = {
-        fps: 12,
-        qrbox: (vw, vh) => {
-          const w = Math.floor(Math.min(vw * 0.86, 340));
-          const h = Math.floor(Math.min(w * 0.5, vh * 0.5));
-          return { width: Math.max(140, w), height: Math.max(80, h) };
-        },
-        aspectRatio: 1.3333,
-        disableFlip: true,
-        videoConstraints: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-      };
-
-      await inst.start(back.id, config, onScanSuccess, () => { /* 프레임마다 발생하는 미인식 콜백 무시 */ });
+      const preferredIndex = typeof opts.cameraIndex === 'number' ? opts.cameraIndex : null;
+      const attempts = buildCameraAttempts(cams, preferredIndex);
+      let startedAttempt = null;
+      let lastErr = null;
+      for (const attempt of attempts) {
+        try {
+          await startScannerAttempt(attempt);
+          if (session !== scanner.session) {
+            const inst = scanner.instance;
+            scanner.instance = null;
+            try { if (inst && inst.isScanning) await inst.stop(); } catch (_) { /* noop */ }
+            try { if (inst) inst.clear(); } catch (_) { /* noop */ }
+            return;
+          }
+          startedAttempt = attempt;
+          break;
+        } catch (err) {
+          lastErr = err;
+          const inst = scanner.instance;
+          scanner.instance = null;
+          if (inst) {
+            try { if (inst.isScanning) await inst.stop(); } catch (_) { /* noop */ }
+            try { inst.clear(); } catch (_) { /* noop */ }
+          }
+          const all = ((err && err.name) || '') + ' ' + ((err && err.message) || String(err || ''));
+          if (/NotAllowedError|PermissionDeniedError|SecurityError/i.test(all)) break; // 권한 거부는 재시도 무의미
+        }
+      }
+      if (!startedAttempt) {
+        throw lastErr || new Error('no camera could be started');
+      }
 
       scanner.running = true;
       scanner.locked = false;
       scanner.torchOn = false;
+      scanner.cameraIndex = startedAttempt.cameraIndex;
+      scanner.activeMode = startedAttempt.mode;
+      scanner.activeLabel = startedAttempt.label;
 
       els.scannerStage.classList.add('scanning');
       els.scannerControls.classList.remove('hidden');
@@ -601,12 +739,22 @@
       els.btnTorch.hidden = true;
       els.btnTorch.textContent = '플래시 켜기';
       els.btnTorch.setAttribute('aria-pressed', 'false');
+      if (els.btnSwitchCamera) {
+        els.btnSwitchCamera.hidden = false;
+        els.btnSwitchCamera.disabled = false;
+        els.btnSwitchCamera.title = '현재: ' + (startedAttempt.label || '카메라') + ' · 다음 카메라로 전환';
+      }
       els.zoomWrap.hidden = true;
       setScannerStatus('바코드를 사각형 안에 맞춰 주세요', 'ok');
+      if (opts.switching) {
+        const name = startedAttempt.label || ('카메라 ' + (startedAttempt.cameraIndex >= 0 ? startedAttempt.cameraIndex + 1 : ''));
+        toast('카메라를 전환했어요' + (name ? ': ' + name.trim() : ''));
+      }
 
       // 후면 카메라 기능(플래시·줌) 감지
+      const inst = scanner.instance;
       try {
-        const caps = (typeof inst.getRunningTrackCapabilities === 'function')
+        const caps = (inst && typeof inst.getRunningTrackCapabilities === 'function')
           ? inst.getRunningTrackCapabilities() : {};
         if (caps && caps.torch) els.btnTorch.hidden = false;
         if (caps && caps.zoom && typeof caps.zoom.max === 'number' &&
@@ -624,7 +772,27 @@
       resetScannerUI();
       setScannerStatus(describeCameraError(err), 'error');
     } finally {
+      scanner.starting = false;
       els.btnStartScan.disabled = false;
+    }
+  }
+
+  async function switchScannerCamera() {
+    if (!scanner.running || scanner.starting || scanner.switching) return;
+    const cams = scanner.cameras || [];
+    if (cams.length < 2) {
+      toast('전환할 다른 카메라가 없어요');
+      return;
+    }
+    const nextIndex = scanner.cameraIndex >= 0 ? (scanner.cameraIndex + 1) % cams.length : 0;
+    scanner.switching = true;
+    if (els.btnSwitchCamera) els.btnSwitchCamera.disabled = true;
+    try {
+      await stopScanner();
+      await startScanner({ cameraIndex: nextIndex, switching: true, fromSwitch: true });
+    } finally {
+      scanner.switching = false;
+      if (els.btnSwitchCamera) els.btnSwitchCamera.disabled = false;
     }
   }
 
@@ -1756,6 +1924,7 @@
       setScannerStatus('스캔을 중지했어요.');
     });
     els.btnTorch.addEventListener('click', toggleTorch);
+    if (els.btnSwitchCamera) els.btnSwitchCamera.addEventListener('click', switchScannerCamera);
     els.zoomRange.addEventListener('change', () => applyZoom(Number(els.zoomRange.value)));
 
     document.addEventListener('visibilitychange', () => {
