@@ -15,6 +15,29 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="옌스캔 — 일본 바코드 한국 가격비교">
   <meta property="og:description" content="일본 상품 바코드만 찍으면 엔화 환산가와 크림·쿠팡·네이버 최저가를 바로 비교해요.">
+  <script>
+    /* 관리자(내 전용) 모드 판별 — 첫 페인트 전에 적용해 관리자 UI가 깜빡이지 않게 함
+       ?admin=1 → 이 브라우저에 관리자 모드 저장 / ?admin=0 → 해제 */
+    (function () {
+      var admin = false;
+      try {
+        var q = null;
+        try { q = new URLSearchParams(location.search).get('admin'); } catch (e) { q = null; }
+        var store = null;
+        try { store = window.localStorage; } catch (e) { store = null; }
+        if (store) {
+          if (q === '1') store.setItem('yenscan.admin', '1');
+          else if (q === '0') store.removeItem('yenscan.admin');
+          admin = store.getItem('yenscan.admin') === '1';
+        } else {
+          admin = (q === '1');
+        }
+      } catch (e) {
+        admin = false;
+      }
+      document.documentElement.setAttribute('data-mode', admin ? 'admin' : 'customer');
+    })();
+  </script>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="icon" href="./icon-192.png" type="image/png" sizes="192x192">
@@ -50,7 +73,7 @@
         <div class="hero">
           <span class="eyebrow">JAN · EAN-13 · EAN-8</span>
           <h2>바코드만 찍으면<br>한국 판매가가 보여요</h2>
-          <p>일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.</p>
+          <p id="heroDesc">일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.</p>
         </div>
 
         <div class="card scanner-card">
@@ -187,11 +210,11 @@
                 <span class="compare-name">네이버쇼핑</span><span class="compare-sub">최저가순</span><span class="compare-arrow" aria-hidden="true">→</span>
               </a>
             </div>
-            <p class="hint">쿠팡 버튼은 일반 검색 링크예요. 수익은 아래에 내 파트너스 간편링크를 붙여 공유 카드로 만들면 연결돼요.</p>
+            <p id="compareHint" class="hint">쿠팡 버튼은 일반 검색 링크예요. 수익은 아래에 내 파트너스 간편링크를 붙여 공유 카드로 만들면 연결돼요.</p>
           </div>
 
-          <!-- 쿠팡 파트너스 공유 카드 -->
-          <div class="card partners-card">
+          <!-- 쿠팡 파트너스 공유 카드 (관리자 전용) -->
+          <div class="card partners-card" id="partnerCard">
             <div class="card-head">
               <h3 class="card-title">쿠팡 파트너스 공유 카드</h3>
               <span class="badge badge-accent">수익화</span>
@@ -253,7 +276,7 @@
             <button id="btnApplyName" class="btn btn-secondary btn-block" type="button">이 이름으로 검색어·공유 카드에 적용</button>
           </div>
 
-          <!-- Yahoo! 쇼핑 API -->
+          <!-- Yahoo! 쇼핑 API (관리자 전용) -->
           <div class="card" id="yahooCard">
             <div class="card-head">
               <h3 class="card-title">Yahoo! 쇼핑 가격 조회</h3>
@@ -364,7 +387,7 @@
         <div id="savedEmpty" class="card empty-state">
           <div class="empty-emoji" aria-hidden="true">🔖</div>
           <p class="empty-title">보관함이 비어 있어요</p>
-          <p class="empty-desc">비교 탭에서 쿠팡 파트너스 간편링크와 판매가를 붙이고 저장해 보세요.</p>
+          <p class="empty-desc" id="savedEmptyDesc">비교 탭에서 쿠팡 파트너스 간편링크와 판매가를 붙이고 저장해 보세요.</p>
         </div>
       </section>
 
@@ -373,11 +396,11 @@
         <div class="view-head">
           <div>
             <h2>설정</h2>
-            <p>외부 API 연동과 앱 환경을 설정해요. 입력한 값은 이 브라우저에만 저장돼요.</p>
+            <p id="settingsDesc">외부 API 연동과 앱 환경을 설정해요. 입력한 값은 이 브라우저에만 저장돼요.</p>
           </div>
         </div>
 
-        <div class="card">
+        <div class="card" id="settingYahooCard">
           <div class="card-head">
             <h3 class="card-title">Yahoo! 쇼핑 API</h3>
             <span id="setYahooBadge" class="badge">미설정</span>
@@ -397,7 +420,7 @@
           <p class="hint">Yahoo! API가 브라우저 직접 호출(CORS)을 막으면 이 주소로 호출해요: <code>GET {프록시 URL}?appid={Client ID}&amp;jan={바코드}</code> → Yahoo! 쇼핑 v3 itemSearch JSON 응답.</p>
         </div>
 
-        <div class="card">
+        <div class="card" id="settingPartnerCard">
           <div class="card-head">
             <h3 class="card-title">쿠팡 파트너스 프록시 (최종 승인 후)</h3>
             <span id="setPartnerBadge" class="badge">미설정</span>
@@ -440,12 +463,12 @@
 
         <div class="card">
           <h3 class="card-title">데이터·정보</h3>
-          <p class="hint">보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요.</p>
+          <p id="privacyHint" class="hint">보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요.</p>
           <div class="btn-row">
             <button id="btnResetSettings" class="btn btn-ghost" type="button">설정 초기화</button>
             <button id="btnClearSaved2" class="btn btn-ghost danger" type="button">보관함 비우기</button>
           </div>
-          <p class="hint app-version">옌스캔 v1.0.3 · 모바일 PWA</p>
+          <p class="hint app-version">옌스캔 v1.0.4 · 모바일 PWA</p>
         </div>
       </section>
     </main>

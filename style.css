@@ -1408,3 +1408,15 @@ main#app {
   body { padding: 0; }
   .app { margin-top: 12px; margin-bottom: 12px; }
 }
+
+/* =========================================================
+   화면 모드 — 고객 전용(기본) / 내 전용(관리자)
+   - 관리자 모드에서만 외부 API·프록시 설정과 수익화 도구를 노출
+   - 판별은 <head> 인라인 스크립트가 첫 페인트 전에 html[data-mode]로 지정
+   ========================================================= */
+html:not([data-mode="admin"]) #settingYahooCard,
+html:not([data-mode="admin"]) #settingPartnerCard,
+html:not([data-mode="admin"]) #yahooCard,
+html:not([data-mode="admin"]) #partnerCard {
+  display: none !important;
+}

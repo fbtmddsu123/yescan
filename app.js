@@ -33,6 +33,31 @@
   const DISCLOSURE = '이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
   const TABS = ['scan', 'compare', 'calc', 'saved', 'settings'];
   const SHARE_QRY = 'p';
+  const ADMIN_KEY = 'yenscan.admin';
+
+  /* 화면 모드별 안내 문구 — 관리자 전용 카드는 style.css가 html[data-mode]로 숨깁니다 */
+  const MODE_COPY = {
+    heroDesc: {
+      admin: '일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.',
+      customer: '일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하세요.',
+    },
+    compareHint: {
+      admin: '쿠팡 버튼은 일반 검색 링크예요. 수익은 아래에 내 파트너스 간편링크를 붙여 공유 카드로 만들면 연결돼요.',
+      customer: '쿠팡·크림·네이버쇼핑을 새 탭으로 열어 국내 가격을 비교해 보세요.',
+    },
+    settingsDesc: {
+      admin: '외부 API 연동과 앱 환경을 설정해요. 입력한 값은 이 브라우저에만 저장돼요.',
+      customer: '화면 테마와 환율, 저장 데이터를 관리해요. 설정은 이 브라우저에만 저장돼요.',
+    },
+    privacyHint: {
+      admin: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요.',
+      customer: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com으로만 요청이 가요.',
+    },
+    savedEmptyDesc: {
+      admin: '비교 탭에서 쿠팡 파트너스 간편링크와 판매가를 붙이고 저장해 보세요.',
+      customer: '저장한 추천 카드는 이 기기에만 보관돼요.',
+    },
+  };
 
   /* ---------------- DOM 헬퍼 ---------------- */
   const els = new Proxy({}, {
@@ -1784,6 +1809,35 @@
     applyTheme();
   }
 
+  /* =========================================================
+     화면 모드 (내 전용 / 고객 전용)
+     - <head> 인라인 스크립트가 ?admin=1·?admin=0를 처리해 html[data-mode]를 정해 둔다
+     - 여기서는 그 값에 맞춰 안내 문구만 바꿔 준다 (카드 숨김은 CSS 담당)
+     ========================================================= */
+  function isAdminMode() {
+    return document.documentElement.getAttribute('data-mode') === 'admin';
+  }
+
+  function applyModeCopy() {
+    const mode = isAdminMode() ? 'admin' : 'customer';
+    Object.keys(MODE_COPY).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = MODE_COPY[id][mode];
+    });
+    // 관리자 전용 UI는 DOM에는 남기되, 고객 모드에서는 접근성 트리에서도 빠지도록 hidden 처리
+    ['settingYahooCard', 'settingPartnerCard', 'yahooCard', 'partnerCard'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (mode === 'admin') {
+        el.hidden = false;
+        el.removeAttribute('aria-hidden');
+      } else {
+        el.hidden = true;
+        el.setAttribute('aria-hidden', 'true');
+      }
+    });
+  }
+
   function normalizeUrlInput(v) {
     const s = String(v || '').trim();
     if (!s) return '';
@@ -2277,6 +2331,7 @@
      ========================================================= */
   function init() {
     settings = loadSettings();
+    applyModeCopy();
     applyTheme();
     loadRateFromCache();
     current = loadCurrentFromStorage();
