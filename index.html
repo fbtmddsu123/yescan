@@ -188,6 +188,27 @@
             <p>잡화·뷰티·피규어는 아래 버튼으로 바코드 번호를 1초 만에 확인한 뒤, 상품명을 붙여넣어 주세요.</p>
           </div>
 
+          <!-- ✨ AI 상품 한눈에 보기 -->
+          <div id="aiSummaryCard" class="card ai-card hidden" aria-live="polite">
+            <div class="card-head">
+              <h3 class="card-title">✨ AI 상품 한눈에 보기</h3>
+              <span id="aiSummaryBadge" class="badge badge-ai">Gemini</span>
+            </div>
+            <div id="aiSummaryLoading" class="ai-loading hidden">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>AI가 상품 정보를 간단히 정리하고 있어요…</span>
+            </div>
+            <div id="aiSummaryBody" class="ai-body hidden">
+              <p id="aiSummaryHeadline" class="ai-headline"></p>
+              <ul id="aiSummaryFeatures" class="ai-features"></ul>
+              <p id="aiSummaryTip" class="ai-tip hidden"></p>
+            </div>
+            <div id="aiSummaryError" class="ai-error hidden">
+              <p id="aiSummaryErrorText" class="hint"></p>
+              <button id="btnAiRetry" class="btn btn-ghost btn-sm" type="button">다시 정리</button>
+            </div>
+          </div>
+
           <!-- 한국 가격 비교 -->
           <div class="card">
             <div class="card-head">

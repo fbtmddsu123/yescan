@@ -15,7 +15,10 @@
     saved: 'yenscan.saved.v1',
     current: 'yenscan.current.v1',
     rate: 'yenscan.rate.v1',
+    aiSummary: 'yenscan.aiSummary.v1',
   };
+  const AI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+  const AI_CACHE_MAX = 80;
 
   const DEFAULT_SETTINGS = {
     yahooClientId: '',
@@ -1154,8 +1157,159 @@
 
     if (off.found) {
       toast('상품 정보를 불러왔어요');
+      loadAiSummaryForCurrent();
     } else if (settings.yahooClientId) {
       searchYahoo();
+    }
+  }
+
+  /* =========================================================
+     AI 상품 한눈에 보기 (Gemini + 24시간 localStorage 캐시)
+     ========================================================= */
+  let aiReqSeq = 0;
+
+  function aiCacheKey(item) {
+    if (!item) return '';
+    const title = sanitizeStr(item.name || item.jpName || '', 120).toLowerCase();
+    const brand = sanitizeStr(item.brand || '', 60).toLowerCase();
+    if (!title) return '';
+    return `${item.barcode || ''}|${title}|${brand}`;
+  }
+
+  function readAiCache(key) {
+    if (!key) return null;
+    const map = readJSON(STORAGE.aiSummary, {});
+    if (!map || typeof map !== 'object') return null;
+    const entry = map[key];
+    if (!entry || !entry.summary) return null;
+    if (Date.now() - (Number(entry.at) || 0) > AI_CACHE_TTL_MS) return null;
+    return entry.summary;
+  }
+
+  function writeAiCache(key, summary) {
+    if (!key || !summary) return;
+    const map = readJSON(STORAGE.aiSummary, {}) || {};
+    const now = Date.now();
+    const entries = Object.entries(map)
+      .filter(([, v]) => v && now - (Number(v.at) || 0) <= AI_CACHE_TTL_MS)
+      .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0))
+      .slice(0, AI_CACHE_MAX - 1);
+    const next = Object.fromEntries(entries);
+    next[key] = { at: now, summary };
+    writeJSON(STORAGE.aiSummary, next);
+  }
+
+  function renderAiSummary() {
+    const card = els.aiSummaryCard;
+    if (!card) return;
+    if (!current || current.loading) {
+      card.classList.add('hidden');
+      return;
+    }
+    const title = sanitizeStr(current.name || current.jpName || '', 120);
+    if (!title) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+
+    const key = aiCacheKey(current);
+    const summary = current.aiSummary || readAiCache(key);
+
+    if (current.aiLoading) {
+      els.aiSummaryLoading.classList.remove('hidden');
+      els.aiSummaryBody.classList.add('hidden');
+      els.aiSummaryError.classList.add('hidden');
+      els.aiSummaryBadge.textContent = '정리 중';
+      return;
+    }
+
+    if (summary) {
+      els.aiSummaryLoading.classList.add('hidden');
+      els.aiSummaryBody.classList.remove('hidden');
+      els.aiSummaryError.classList.add('hidden');
+      els.aiSummaryBadge.textContent = summary.cached ? 'Gemini · 캐시' : 'Gemini';
+      els.aiSummaryHeadline.textContent = summary.headline || '';
+      els.aiSummaryFeatures.innerHTML = '';
+      (Array.isArray(summary.features) ? summary.features : []).forEach((f) => {
+        const li = document.createElement('li');
+        li.textContent = f;
+        els.aiSummaryFeatures.appendChild(li);
+      });
+      if (summary.tip) {
+        els.aiSummaryTip.textContent = '💡 ' + summary.tip;
+        els.aiSummaryTip.classList.remove('hidden');
+      } else {
+        els.aiSummaryTip.classList.add('hidden');
+      }
+      return;
+    }
+
+    if (current.aiError) {
+      els.aiSummaryLoading.classList.add('hidden');
+      els.aiSummaryBody.classList.add('hidden');
+      els.aiSummaryError.classList.remove('hidden');
+      els.aiSummaryBadge.textContent = 'Gemini';
+      els.aiSummaryErrorText.textContent = current.aiError;
+      return;
+    }
+
+    card.classList.add('hidden');
+  }
+
+  async function loadAiSummaryForCurrent({ force = false } = {}) {
+    if (!current || current.loading) return;
+    const title = sanitizeStr(current.name || current.jpName || '', 120);
+    if (!title) return;
+
+    const key = aiCacheKey(current);
+    if (!force) {
+      const cached = readAiCache(key);
+      if (cached) {
+        current.aiSummary = { ...cached, cached: true };
+        current.aiLoading = false;
+        current.aiError = '';
+        renderAiSummary();
+        return;
+      }
+    }
+
+    const seq = ++aiReqSeq;
+    const targetBarcode = current.barcode;
+    current.aiLoading = true;
+    current.aiError = '';
+    if (force) current.aiSummary = null;
+    renderAiSummary();
+
+    try {
+      const qs = new URLSearchParams({
+        barcode: current.barcode || '',
+        name: sanitizeStr(current.name || '', 120),
+        jpName: sanitizeStr(current.jpName || '', 120),
+        brand: sanitizeStr(current.brand || '', 60),
+        quantity: sanitizeStr(current.quantity || '', 40),
+      });
+      const res = await fetch('/api/summary?' + qs.toString(), {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => null);
+      if (seq !== aiReqSeq || !current || current.barcode !== targetBarcode) return;
+
+      current.aiLoading = false;
+      if (!res.ok || !data || !data.ok || !data.summary) {
+        current.aiError = (data && data.message) || 'AI 요약을 불러오지 못했어요.';
+        renderAiSummary();
+        return;
+      }
+      current.aiSummary = { ...data.summary, cached: !!data.cached };
+      current.aiError = '';
+      writeAiCache(key, data.summary);
+      renderAiSummary();
+    } catch (_) {
+      if (seq !== aiReqSeq || !current || current.barcode !== targetBarcode) return;
+      current.aiLoading = false;
+      current.aiError = '네트워크 문제로 AI 요약을 불러오지 못했어요.';
+      renderAiSummary();
     }
   }
 
@@ -1266,6 +1420,7 @@
 
     renderYahooUI();
     renderPartnerProxyResults();
+    renderAiSummary();
 
     if (document.activeElement !== els.partnerLink) els.partnerLink.value = current.partnerLink || '';
     if (document.activeElement !== els.cardMemo) els.cardMemo.value = current.memo || '';
@@ -2193,12 +2348,19 @@
       current.searchKeyword = name.slice(0, 100);
       if (current.source === 'notfound' || !current.source) current.source = 'manual';
       else current.nameEdited = true;
+      current.aiSummary = null;
+      current.aiError = '';
       persistCurrentNow();
       renderCompare();
       renderCalc();
       renderSharePreview();
       toast('상품명을 적용했어요');
+      loadAiSummaryForCurrent();
     });
+
+    if (els.btnAiRetry) {
+      els.btnAiRetry.addEventListener('click', () => loadAiSummaryForCurrent({ force: true }));
+    }
 
     // 검색어
     els.searchKeyword.addEventListener('input', () => {

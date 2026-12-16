@@ -1495,3 +1495,66 @@ html:not([data-mode="admin"]) #yahooCard,
 html:not([data-mode="admin"]) #partnerCard {
   display: none !important;
 }
+
+/* ---------- AI 상품 한눈에 보기 ---------- */
+.ai-card {
+  border-color: rgba(124, 156, 255, 0.35);
+  background: linear-gradient(180deg, rgba(124, 156, 255, 0.10), var(--surface) 55%);
+}
+.badge-ai {
+  background: rgba(124, 156, 255, 0.18);
+  color: #a9c2ff;
+  border-color: rgba(124, 156, 255, 0.35);
+}
+:root[data-theme="light"] .badge-ai {
+  color: #3154c4;
+}
+.ai-loading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 6px 0;
+}
+.ai-loading.hidden,
+.ai-body.hidden,
+.ai-error.hidden,
+.ai-tip.hidden {
+  display: none;
+}
+.ai-headline {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.45;
+  color: var(--text);
+  margin: 2px 0 8px;
+}
+.ai-features {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.ai-tip {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+.ai-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ai-error .hint {
+  margin: 0;
+}
