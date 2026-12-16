@@ -1222,11 +1222,13 @@
     if (!els.compareEmpty) return;
     if (!current) {
       els.compareEmpty.classList.remove('hidden');
-      els.compareBody.classList.add('hidden');
+      els.compareTopBody.classList.add('hidden');
+      els.compareBottomBody.classList.add('hidden');
       return;
     }
     els.compareEmpty.classList.add('hidden');
-    els.compareBody.classList.remove('hidden');
+    els.compareTopBody.classList.remove('hidden');
+    els.compareBottomBody.classList.remove('hidden');
 
     els.productLoading.classList.toggle('hidden', !current.loading);
 
