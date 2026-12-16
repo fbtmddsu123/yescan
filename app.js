@@ -1814,6 +1814,168 @@
   }
 
   /* =========================================================
+     내 주변 일본 매장 찾기 (geolocation → Google 지도 새 탭)
+     - 위치 좌표는 서버로 보내지 않고, 이 브라우저에서 지도 링크를 만드는 데만 사용
+     - 권한 거부·시간 초과·미지원·PC 등 좌표 획득 실패 시 좌표 없는
+       Google Maps 검색으로 폴백
+     ========================================================= */
+  const NEARBY_CACHE_MS = 5 * 60 * 1000;
+  let nearbyCoords = null; // { lat, lng, ts } — 메모리에만 잠시 보관
+
+  function buildGoogleMapsUrl(query, coords) {
+    const q = encodeURIComponent(String(query || '').trim());
+    if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+      const lat = Number(coords.lat.toFixed(6));
+      const lng = Number(coords.lng.toFixed(6));
+      return 'https://www.google.com/maps/search/' + q + '/@' + lat + ',' + lng + ',15z';
+    }
+    return 'https://www.google.com/maps/search/' + q;
+  }
+
+  function requestNearbyPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation || typeof navigator.geolocation.getCurrentPosition !== 'function') {
+        reject({ code: 0 });
+        return;
+      }
+      try {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const c = pos && pos.coords;
+            if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) {
+              reject({ code: 2 });
+              return;
+            }
+            resolve({ lat: c.latitude, lng: c.longitude, ts: Date.now() });
+          },
+          (err) => reject(err || { code: 2 }),
+          { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+        );
+      } catch (_) {
+        reject({ code: 2 });
+      }
+    });
+  }
+
+  function setNearbyStatus(text) {
+    if (els.nearbyLocStatus) els.nearbyLocStatus.textContent = text;
+  }
+
+  function nearbyCoordsFresh() {
+    return !!(nearbyCoords && (Date.now() - nearbyCoords.ts) < NEARBY_CACHE_MS);
+  }
+
+  function nearbyFailureMessage(err) {
+    if (err && err.code === 1) return '위치 권한이 거부되어 있어요. 위치 없이 Google Maps로 검색할게요.';
+    if (err && err.code === 3) return '위치 확인 시간이 초과됐어요. 위치 없이 Google Maps로 검색할게요.';
+    if (err && err.code === 0) return '이 브라우저에서는 위치를 쓸 수 없어요. 위치 없이 Google Maps로 검색할게요.';
+    return '현재 위치를 확인하지 못했어요. 위치 없이 Google Maps로 검색할게요.';
+  }
+
+  // 빈 새 탭을 먼저 열어 두고(팝업 차단 회피) 준비된 URL로 이동한다
+  function openBlankMapTab() {
+    let win = null;
+    try { win = window.open('about:blank', '_blank'); } catch (_) { win = null; }
+    if (!win) return null;
+    try {
+      win.document.write('<!doctype html><html lang="ko"><meta charset="utf-8"><title>Google 지도 여는 중…</title><body style="font-family:sans-serif;padding:24px;color:#333">Google 지도를 여는 중…</body></html>');
+      win.document.close();
+    } catch (_) { /* noop */ }
+    try { win.opener = null; } catch (_) { /* noop */ }
+    return win;
+  }
+
+  function navigateMapTab(win, url) {
+    if (win && !win.closed) {
+      try { win.location.replace(url); return true; } catch (_) { /* noop */ }
+      try { win.location.href = url; return true; } catch (_) { /* noop */ }
+    }
+    // 열어 둔 탭이 없거나 팝업이 차단되면 새 탭 → 그래도 막히면 같은 탭에서 연다
+    let w = null;
+    try { w = window.open(url, '_blank'); } catch (_) { w = null; }
+    if (w) {
+      try { w.opener = null; } catch (_) { /* noop */ }
+      return true;
+    }
+    try { window.location.href = url; } catch (_) { /* noop */ }
+    return false;
+  }
+
+  function openNearbyUrlWithToast(query, label, coords, prefix) {
+    const url = buildGoogleMapsUrl(query, coords);
+    navigateMapTab(null, url);
+    const msg = prefix + label + ' 주변을 Google 지도에서 열었어요.';
+    setNearbyStatus(msg);
+    toast(msg);
+    return url;
+  }
+
+  async function locateNearbyNow() {
+    const btn = els.btnNearbyLocate;
+    if (nearbyCoordsFresh()) {
+      const m = '현재 위치 확인됨 (' + nearbyCoords.lat.toFixed(3) + ', ' + nearbyCoords.lng.toFixed(3) + ') — 매장 버튼을 누르면 이 위치 기준으로 열려요.';
+      setNearbyStatus(m);
+      toast('현재 위치를 확인했어요. 원하는 매장 버튼을 눌러 주세요');
+      return nearbyCoords;
+    }
+    if (btn) btn.disabled = true;
+    setNearbyStatus('현재 위치를 확인하는 중…');
+    try {
+      nearbyCoords = await requestNearbyPosition();
+      const m = '현재 위치 확인됨 (' + nearbyCoords.lat.toFixed(3) + ', ' + nearbyCoords.lng.toFixed(3) + ') — 매장 버튼을 누르면 이 위치 기준으로 열려요.';
+      setNearbyStatus(m);
+      toast('현재 위치를 확인했어요. 원하는 매장 버튼을 눌러 주세요');
+      return nearbyCoords;
+    } catch (err) {
+      nearbyCoords = null;
+      const msg = nearbyFailureMessage(err);
+      setNearbyStatus(msg);
+      toast(msg);
+      return null;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function openNearbyStore(query, label) {
+    const q = String(query || '').trim();
+    if (!q) return;
+    const name = label || '매장';
+
+    // 최근에 확인한 좌표가 있으면 바로 새 탭으로 연다
+    if (nearbyCoordsFresh()) {
+      openNearbyUrlWithToast(q, name, nearbyCoords, '');
+      return;
+    }
+
+    // 위치 확인 중에도 새 탭이 팝업 차단에 걸리지 않도록 빈 탭을 먼저 열어 둔다
+    const win = openBlankMapTab();
+    setNearbyStatus('현재 위치를 확인하는 중…');
+
+    let coords = null;
+    let failMsg = '';
+    try {
+      coords = await requestNearbyPosition();
+      nearbyCoords = coords;
+    } catch (err) {
+      nearbyCoords = null;
+      failMsg = nearbyFailureMessage(err);
+    }
+
+    const url = buildGoogleMapsUrl(q, coords);
+    navigateMapTab(win, url);
+
+    if (coords) {
+      const msg = name + ' 주변을 Google 지도에서 열었어요.';
+      setNearbyStatus(msg);
+      toast(msg);
+    } else {
+      setNearbyStatus(failMsg);
+      toast(failMsg);
+    }
+  }
+
+  /* =========================================================
      화면 모드 (내 전용 / 고객 전용)
      - <head> 인라인 스크립트가 ?admin=1·?admin=0를 처리해 html[data-mode]를 정해 둔다
      - 여기서는 그 값에 맞춰 안내 문구만 바꿔 준다 (카드 숨김은 CSS 담당)
@@ -1944,6 +2106,16 @@
       if (!btn) return;
       handleBarcode(btn.dataset.barcode);
     });
+
+    // 내 주변 일본 매장 찾기
+    if (els.nearbyGrid) {
+      els.nearbyGrid.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-nearby-query]');
+        if (!btn) return;
+        openNearbyStore(btn.dataset.nearbyQuery, btn.dataset.nearbyLabel);
+      });
+    }
+    if (els.btnNearbyLocate) els.btnNearbyLocate.addEventListener('click', locateNearbyNow);
 
     // 수동 바코드 입력
     els.manualBarcode.addEventListener('input', () => {
