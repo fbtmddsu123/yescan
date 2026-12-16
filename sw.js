@@ -7,7 +7,7 @@
    - 아이콘 등 이미지: 캐시 우선 + 백그라운드 갱신
    - 외부 API(Open Food Facts / 환율 / Yahoo / 이미지) 요청: 네트워크에 그대로 위임
    ========================================================= */
-const CACHE_VERSION = 'yenscan-shell-v1.0.2';
+const CACHE_VERSION = 'yenscan-shell-v1.0.3';
 const APP_SHELL = [
   './',
   './index.html',

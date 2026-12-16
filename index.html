@@ -165,41 +165,6 @@
             <p>잡화·뷰티·피규어는 아래 버튼으로 바코드 번호를 1초 만에 확인한 뒤, 상품명을 붙여넣어 주세요.</p>
           </div>
 
-          <!-- 일본 상품 정보 더 찾아보기 -->
-          <div class="card">
-            <div class="card-head">
-              <h3 class="card-title">일본 상품 정보 더 찾아보기</h3>
-              <span class="badge">새 탭</span>
-            </div>
-            <p class="hint">바코드 번호 그대로 Google · Yahoo! JAPAN · 라쿠텐 · Amazon JP에서 확인해 보세요.</p>
-            <div class="lookup-grid">
-              <a id="lookGoogle" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Google</a>
-              <a id="lookYahoo" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Yahoo! JAPAN</a>
-              <a id="lookRakuten" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">라쿠텐</a>
-              <a id="lookAmazon" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Amazon JP</a>
-            </div>
-            <div class="field">
-              <label class="field-label" for="pasteName">찾은 상품명 붙여넣기</label>
-              <div class="input-row">
-                <input id="pasteName" class="input" type="text" autocomplete="off" placeholder="예: 花王 ビオレUV アクアリッチ ウォータリージェル 70mL">
-                <button id="btnPasteClipboard" class="btn btn-ghost" type="button">붙여넣기</button>
-              </div>
-            </div>
-            <button id="btnApplyName" class="btn btn-secondary btn-block" type="button">이 이름으로 검색어·공유 카드에 적용</button>
-          </div>
-
-          <!-- Yahoo! 쇼핑 API -->
-          <div class="card" id="yahooCard">
-            <div class="card-head">
-              <h3 class="card-title">Yahoo! 쇼핑 가격 조회</h3>
-              <span id="yahooBadge" class="badge">미설정</span>
-            </div>
-            <p id="yahooDesc" class="hint"></p>
-            <button id="btnYahooSearch" class="btn btn-secondary btn-block" type="button">Yahoo! 쇼핑에서 가격 조회</button>
-            <p id="yahooMsg" class="hint" role="status"></p>
-            <ul id="yahooResults" class="result-list"></ul>
-          </div>
-
           <!-- 한국 가격 비교 -->
           <div class="card">
             <div class="card-head">
@@ -263,6 +228,41 @@
             </div>
 
             <div id="sharePreview" class="share-preview" aria-live="polite"></div>
+          </div>
+
+          <!-- 일본 상품 정보 더 찾아보기 -->
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">일본 상품 정보 더 찾아보기</h3>
+              <span class="badge">새 탭</span>
+            </div>
+            <p class="hint">바코드 번호 그대로 Google · Yahoo! JAPAN · 라쿠텐 · Amazon JP에서 확인해 보세요.</p>
+            <div class="lookup-grid">
+              <a id="lookGoogle" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Google</a>
+              <a id="lookYahoo" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Yahoo! JAPAN</a>
+              <a id="lookRakuten" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">라쿠텐</a>
+              <a id="lookAmazon" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Amazon JP</a>
+            </div>
+            <div class="field">
+              <label class="field-label" for="pasteName">찾은 상품명 붙여넣기</label>
+              <div class="input-row">
+                <input id="pasteName" class="input" type="text" autocomplete="off" placeholder="예: 花王 ビオレUV アクアリッチ ウォータリージェル 70mL">
+                <button id="btnPasteClipboard" class="btn btn-ghost" type="button">붙여넣기</button>
+              </div>
+            </div>
+            <button id="btnApplyName" class="btn btn-secondary btn-block" type="button">이 이름으로 검색어·공유 카드에 적용</button>
+          </div>
+
+          <!-- Yahoo! 쇼핑 API -->
+          <div class="card" id="yahooCard">
+            <div class="card-head">
+              <h3 class="card-title">Yahoo! 쇼핑 가격 조회</h3>
+              <span id="yahooBadge" class="badge">미설정</span>
+            </div>
+            <p id="yahooDesc" class="hint"></p>
+            <button id="btnYahooSearch" class="btn btn-secondary btn-block" type="button">Yahoo! 쇼핑에서 가격 조회</button>
+            <p id="yahooMsg" class="hint" role="status"></p>
+            <ul id="yahooResults" class="result-list"></ul>
           </div>
         </div>
       </section>
@@ -445,7 +445,7 @@
             <button id="btnResetSettings" class="btn btn-ghost" type="button">설정 초기화</button>
             <button id="btnClearSaved2" class="btn btn-ghost danger" type="button">보관함 비우기</button>
           </div>
-          <p class="hint app-version">옌스캔 v1.0.2 · 모바일 PWA</p>
+          <p class="hint app-version">옌스캔 v1.0.3 · 모바일 PWA</p>
         </div>
       </section>
     </main>
