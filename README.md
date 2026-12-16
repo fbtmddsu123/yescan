@@ -33,9 +33,9 @@
 
 ## Google Play 스토어 (TWA / PWABuilder) 제출 메모
 
-1. [PWABuilder](https://www.pwabuilder.com/)에 배포 주소 `https://<계정>.github.io/yenscan/`를 넣으면 매니페스트·Service Worker·아이콘 검사를 통과하고 Android 패키지(TWA)를 생성할 수 있습니다.
+1. [PWABuilder](https://www.pwabuilder.com/)에 배포 주소 `https://<계정>.github.io/yescan/`를 넣으면 매니페스트·Service Worker·아이콘 검사를 통과하고 Android 패키지(TWA)를 생성할 수 있습니다.
 2. PWABuilder가 알려 주는 **패키지 이름(package_name)** 과 **Play 앱 서명 키 SHA-256 지문**을 `.well-known/assetlinks.json`의 `REPLACE_...` 자리표시자에 넣습니다.
-3. **중요 — 프로젝트 페이지와 assetlinks 위치**: GitHub Pages 프로젝트 페이지(`https://<계정>.github.io/yenscan/`)의 TWA는 Digital Asset Links를 **도메인 루트** `https://<계정>.github.io/.well-known/assetlinks.json` 에서 찾습니다. 프로젝트 저장소 안의 `yenscan/.well-known/assetlinks.json`은 루트로 서빙되지 않으므로, 제출 시에는 별도의 `<계정>.github.io` 저장소(사용자 사이트) 루트에 `.well-known/assetlinks.json`을 두거나 커스텀 도메인을 연결해 도메인 루트에서 서빙되게 하세요. (같은 파일을 복사하면 됩니다.)
+3. **중요 — 프로젝트 페이지와 assetlinks 위치**: GitHub Pages 프로젝트 페이지(`https://<계정>.github.io/yescan/`)의 TWA는 Digital Asset Links를 **도메인 루트** `https://<계정>.github.io/.well-known/assetlinks.json` 에서 찾습니다. 프로젝트 저장소 안의 `yescan/.well-known/assetlinks.json`은 루트로 서빙되지 않으므로, 제출 시에는 별도의 `<계정>.github.io` 저장소(사용자 사이트) 루트에 `.well-known/assetlinks.json`을 두거나 커스텀 도메인을 연결해 도메인 루트에서 서빙되게 하세요. (같은 파일을 복사하면 됩니다.)
 4. 앱 아이콘·테마 색(`#0b1220`), `display: standalone`은 이미 매니페스트에 포함되어 있습니다.
 
 ## 데이터·개인정보
