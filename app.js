@@ -2251,8 +2251,22 @@
     const okProto = location.protocol === 'https:' ||
       location.hostname === 'localhost' || location.hostname === '127.0.0.1';
     if (!okProto) return;
+
+    // 새 서비스 워커가 제어권을 가져가면 최신 셸로 자동 새로고침
+    // (최초 설치가 아니라 기존 controller가 있었을 때만 1회)
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      window.location.reload();
+    });
+
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js').catch((err) => {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
+        // 페이지를 열 때마다 sw.js 갱신을 즉시 확인
+        if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
+      }).catch((err) => {
         console.warn('[yenscan] service worker registration failed:', err && err.message);
       });
     });

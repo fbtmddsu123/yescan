@@ -617,6 +617,18 @@ main#app {
   margin-top: 10px;
 }
 .scanner-controls .btn { color: var(--text-muted); }
+#btnSwitchCamera {
+  color: var(--text);
+  font-weight: 800;
+  border-color: rgba(255, 107, 94, 0.6);
+  background: var(--coral-soft);
+}
+#btnSwitchCamera:hover,
+#btnSwitchCamera:active { background: rgba(255, 107, 94, 0.26); }
+#btnSwitchCamera svg { width: 15px; height: 15px; flex: 0 0 auto; }
+@media (max-width: 420px) {
+  #btnSwitchCamera { flex: 1 1 auto; min-height: 40px; }
+}
 .zoom-control {
   display: inline-flex;
   align-items: center;
