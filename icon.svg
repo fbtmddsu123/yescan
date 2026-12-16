@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="옌스캔 아이콘">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#19305a"/>
+      <stop offset="0.55" stop-color="#101d36"/>
+      <stop offset="1" stop-color="#0a1220"/>
+    </linearGradient>
+    <radialGradient id="glowCoral" cx="0.86" cy="0.08" r="0.72">
+      <stop offset="0" stop-color="#ff6b5e" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#ff6b5e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowYellow" cx="0.08" cy="0.96" r="0.62">
+      <stop offset="0" stop-color="#ffd166" stop-opacity="0.38"/>
+      <stop offset="1" stop-color="#ffd166" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="scanline" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffd166"/>
+      <stop offset="1" stop-color="#ff6b5e"/>
+    </linearGradient>
+    <linearGradient id="coin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#ffc233"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="116" fill="url(#glowCoral)"/>
+  <rect width="512" height="512" rx="116" fill="url(#glowYellow)"/>
+
+  <!-- 스캔 프레임 모서리 -->
+  <g fill="none" stroke="#ff6b5e" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M146 202 v-24 a16 16 0 0 1 16 -16 h26"/>
+    <path d="M324 162 h26 a16 16 0 0 1 16 16 v24"/>
+    <path d="M146 318 v24 a16 16 0 0 0 16 16 h26"/>
+    <path d="M324 358 h26 a16 16 0 0 0 16 -16 v-24"/>
+  </g>
+
+  <!-- 바코드 -->
+  <g fill="#f7fafe">
+    <rect x="166" y="196" width="12" height="128" rx="5"/>
+    <rect x="188" y="196" width="6" height="128" rx="3"/>
+    <rect x="204" y="196" width="18" height="128" rx="5"/>
+    <rect x="232" y="196" width="7" height="128" rx="3"/>
+    <rect x="249" y="196" width="12" height="128" rx="5"/>
+    <rect x="271" y="196" width="20" height="128" rx="5"/>
+    <rect x="301" y="196" width="7" height="128" rx="3"/>
+    <rect x="318" y="196" width="13" height="128" rx="5"/>
+  </g>
+
+  <!-- 스캔 라인 -->
+  <rect x="140" y="249" width="252" height="7" rx="3.5" fill="url(#scanline)"/>
+  <rect x="140" y="249" width="252" height="7" rx="3.5" fill="url(#scanline)" opacity="0.45"/>
+
+  <!-- ¥ 코인 -->
+  <circle cx="368" cy="352" r="48" fill="#0b1220" opacity="0.55"/>
+  <circle cx="364" cy="348" r="46" fill="url(#coin)"/>
+  <text x="364" y="367" text-anchor="middle" font-family="Arial, 'Helvetica Neue', sans-serif" font-size="58" font-weight="900" fill="#0b1220">¥</text>
+</svg>

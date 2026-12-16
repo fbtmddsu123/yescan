@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>옌스캔 — 일본 바코드 한국 가격비교</title>
+  <meta name="description" content="일본 상품 바코드(JAN/EAN)를 스캔해 일본 상품 정보, 실시간 엔화 환산가, 크림·쿠팡·네이버쇼핑 최저가를 한 번에 비교하는 모바일 웹앱">
+  <meta name="theme-color" content="#0b1220">
+  <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="옌스캔">
+  <meta name="format-detection" content="telephone=no">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="옌스캔 — 일본 바코드 한국 가격비교">
+  <meta property="og:description" content="일본 상품 바코드만 찍으면 엔화 환산가와 크림·쿠팡·네이버 최저가를 바로 비교해요.">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="icon" href="./icon-192.png" type="image/png" sizes="192x192">
+  <link rel="apple-touch-icon" href="./icon-180.png" sizes="180x180">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <img class="brand-logo" src="./icon.svg" alt="" width="38" height="38">
+        <div class="brand-text">
+          <h1>옌스캔</h1>
+          <p>일본 바코드 → 한국 최저가</p>
+        </div>
+      </div>
+      <button id="rateChip" class="rate-chip" type="button" title="환율·차익 계산기 열기" aria-label="오늘의 엔화 환율 — 계산기 열기">
+        <span class="rate-chip-label">100엔</span>
+        <strong id="rateChipValue">—</strong>
+      </button>
+    </header>
+
+    <div class="partners-disclosure" role="note">
+      이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.
+    </div>
+
+    <main id="app">
+      <!-- 공유 링크(?p=...)로 들어왔을 때 보여주는 추천 카드 -->
+      <section id="sharedView" class="shared-view hidden" aria-live="polite"></section>
+
+      <!-- ============ 탭 1: 스캔 ============ -->
+      <section id="view-scan" class="view active" data-view="scan" aria-label="바코드 스캔">
+        <div class="hero">
+          <span class="eyebrow">JAN · EAN-13 · EAN-8</span>
+          <h2>바코드만 찍으면<br>한국 판매가가 보여요</h2>
+          <p>일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.</p>
+        </div>
+
+        <div class="card scanner-card">
+          <div class="scanner-stage" id="scannerStage">
+            <div id="reader" class="reader" aria-label="카메라 바코드 스캔 화면"></div>
+            <div id="scannerIdle" class="scanner-idle">
+              <div class="scanner-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/>
+                  <path d="M7 8v8M10.5 8v8M14 8v8M17 8v8"/>
+                </svg>
+              </div>
+              <p class="scanner-idle-title">카메라로 바코드 스캔</p>
+              <p class="scanner-idle-desc">후면 카메라를 바코드에 비추면 자동 인식돼요.</p>
+              <button id="btnStartScan" class="btn btn-primary btn-lg" type="button">카메라 스캔 시작</button>
+              <p class="scanner-hint">카메라 권한 허용 필요 · HTTPS 전용</p>
+            </div>
+          </div>
+          <div id="scannerControls" class="scanner-controls hidden">
+            <button id="btnTorch" class="btn btn-ghost btn-sm" type="button" hidden aria-pressed="false">플래시 끄기</button>
+            <label id="zoomWrap" class="zoom-control" hidden>
+              <span>줌</span>
+              <input id="zoomRange" type="range" min="1" max="1" step="0.1" value="1" aria-label="카메라 줌">
+            </label>
+            <button id="btnStopScan" class="btn btn-ghost btn-sm" type="button">스캔 중지</button>
+          </div>
+          <p id="scannerStatus" class="scanner-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">바코드 직접 입력</h3>
+          <form id="manualForm" class="manual-form" novalidate>
+            <input id="manualBarcode" class="input barcode-input" type="text" inputmode="numeric" autocomplete="off" placeholder="바코드 숫자 8·12·13자리" maxlength="13" aria-label="바코드 숫자 직접 입력">
+            <button class="btn btn-primary" type="submit">조회</button>
+          </form>
+          <p id="manualError" class="field-error" hidden></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">인기 일본 상품 샘플</h3>
+            <span class="badge">원탭 테스트</span>
+          </div>
+          <div class="sample-grid" id="sampleGrid">
+            <button class="sample-item" type="button" data-barcode="4901005009158">
+              <span class="sample-emoji" aria-hidden="true">🍫</span>
+              <span class="sample-info"><strong>포키 초콜릿</strong><small>4901005009158</small></span>
+              <span class="sample-arrow" aria-hidden="true">›</span>
+            </button>
+            <button class="sample-item" type="button" data-barcode="4903379020548">
+              <span class="sample-emoji" aria-hidden="true">🍫</span>
+              <span class="sample-info"><strong>로이즈 나마초코</strong><small>4903379020548</small></span>
+              <span class="sample-arrow" aria-hidden="true">›</span>
+            </button>
+            <button class="sample-item" type="button" data-barcode="4562214821254">
+              <span class="sample-emoji" aria-hidden="true">🍜</span>
+              <span class="sample-info"><strong>이치란 라멘 컵</strong><small>4562214821254</small></span>
+              <span class="sample-arrow" aria-hidden="true">›</span>
+            </button>
+            <button class="sample-item" type="button" data-barcode="4901301350299">
+              <span class="sample-emoji" aria-hidden="true">🧴</span>
+              <span class="sample-info"><strong>비오레 UV 선크림</strong><small>4901301350299</small></span>
+              <span class="sample-arrow" aria-hidden="true">›</span>
+            </button>
+          </div>
+          <p class="hint">실제 JAN 코드예요. 식품은 Open Food Facts에서 자동 조회되고, 비오레 같은 뷰티·잡화는 조회 후 검색 버튼으로 상품명을 확인할 수 있어요.</p>
+        </div>
+      </section>
+
+      <!-- ============ 탭 2: 비교 ============ -->
+      <section id="view-compare" class="view" data-view="compare" aria-label="상품 비교">
+        <div class="view-head">
+          <div>
+            <h2>상품 비교</h2>
+            <p>일본 상품 정보를 확인하고 한국 가격과 비교해요.</p>
+          </div>
+          <button id="btnGoScan" class="btn btn-ghost btn-sm" type="button">새로 스캔</button>
+        </div>
+
+        <div id="compareEmpty" class="card empty-state">
+          <div class="empty-emoji" aria-hidden="true">📷</div>
+          <p class="empty-title">아직 조회한 상품이 없어요</p>
+          <p class="empty-desc">스캔 탭에서 바코드를 찍거나 샘플 상품을 눌러 보세요.</p>
+          <button id="btnEmptyToScan" class="btn btn-primary" type="button">바코드 스캔하러 가기</button>
+        </div>
+
+        <div id="compareBody" class="hidden">
+          <div id="productLoading" class="card loading-card hidden">
+            <span class="spinner" aria-hidden="true"></span>
+            <span>상품 정보를 조회하는 중…</span>
+          </div>
+
+          <div class="card product-card" id="productCard">
+            <div class="product-media">
+              <img id="productImage" alt="상품 이미지" hidden referrerpolicy="no-referrer">
+              <div id="productPlaceholder" class="product-placeholder" aria-hidden="true">📦</div>
+            </div>
+            <div class="product-info">
+              <div class="product-badges">
+                <span id="productSource" class="badge"></span>
+                <button id="productBarcodeBtn" class="barcode-chip" type="button" title="바코드 복사" aria-label="바코드 복사"></button>
+              </div>
+              <h3 id="productName" class="product-name"></h3>
+              <p id="productMeta" class="product-meta"></p>
+              <p id="productNote" class="product-note"></p>
+            </div>
+          </div>
+
+          <div id="notFoundCard" class="card alert-card hidden">
+            <strong>Open Food Facts(식품 DB)에서 이 바코드를 찾지 못했어요.</strong>
+            <p>잡화·뷰티·피규어는 아래 버튼으로 바코드 번호를 1초 만에 확인한 뒤, 상품명을 붙여넣어 주세요.</p>
+          </div>
+
+          <!-- 일본 상품 정보 더 찾아보기 -->
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">일본 상품 정보 더 찾아보기</h3>
+              <span class="badge">새 탭</span>
+            </div>
+            <p class="hint">바코드 번호 그대로 Google · Yahoo! JAPAN · 라쿠텐 · Amazon JP에서 확인해 보세요.</p>
+            <div class="lookup-grid">
+              <a id="lookGoogle" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Google</a>
+              <a id="lookYahoo" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Yahoo! JAPAN</a>
+              <a id="lookRakuten" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">라쿠텐</a>
+              <a id="lookAmazon" class="btn btn-outline lookup-btn" target="_blank" rel="noopener noreferrer">Amazon JP</a>
+            </div>
+            <div class="field">
+              <label class="field-label" for="pasteName">찾은 상품명 붙여넣기</label>
+              <div class="input-row">
+                <input id="pasteName" class="input" type="text" autocomplete="off" placeholder="예: 花王 ビオレUV アクアリッチ ウォータリージェル 70mL">
+                <button id="btnPasteClipboard" class="btn btn-ghost" type="button">붙여넣기</button>
+              </div>
+            </div>
+            <button id="btnApplyName" class="btn btn-secondary btn-block" type="button">이 이름으로 검색어·공유 카드에 적용</button>
+          </div>
+
+          <!-- Yahoo! 쇼핑 API -->
+          <div class="card" id="yahooCard">
+            <div class="card-head">
+              <h3 class="card-title">Yahoo! 쇼핑 가격 조회</h3>
+              <span id="yahooBadge" class="badge">미설정</span>
+            </div>
+            <p id="yahooDesc" class="hint"></p>
+            <button id="btnYahooSearch" class="btn btn-secondary btn-block" type="button">Yahoo! 쇼핑에서 가격 조회</button>
+            <p id="yahooMsg" class="hint" role="status"></p>
+            <ul id="yahooResults" class="result-list"></ul>
+          </div>
+
+          <!-- 한국 가격 비교 -->
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title">한국 가격 비교</h3>
+              <span class="badge">새 탭으로 열려요</span>
+            </div>
+            <label class="field-label" for="searchKeyword">검색어 (자유롭게 수정)</label>
+            <div class="input-row">
+              <input id="searchKeyword" class="input" type="text" autocomplete="off" placeholder="상품명 또는 검색어">
+              <button id="btnResetKeyword" class="btn btn-ghost btn-icon" type="button" title="상품명에서 다시 채우기" aria-label="검색어 초기화">↺</button>
+            </div>
+            <div class="compare-grid">
+              <a id="linkCoupang" class="compare-btn compare-coupang" target="_blank" rel="noopener noreferrer">
+                <span class="compare-name">쿠팡</span><span class="compare-sub">검색 결과 보기</span><span class="compare-arrow" aria-hidden="true">→</span>
+              </a>
+              <a id="linkKream" class="compare-btn compare-kream" target="_blank" rel="noopener noreferrer">
+                <span class="compare-name">KREAM 크림</span><span class="compare-sub">시세 검색</span><span class="compare-arrow" aria-hidden="true">→</span>
+              </a>
+              <a id="linkNaver" class="compare-btn compare-naver" target="_blank" rel="noopener noreferrer">
+                <span class="compare-name">네이버쇼핑</span><span class="compare-sub">최저가순</span><span class="compare-arrow" aria-hidden="true">→</span>
+              </a>
+            </div>
+            <p class="hint">쿠팡 버튼은 일반 검색 링크예요. 수익은 아래에 내 파트너스 간편링크를 붙여 공유 카드로 만들면 연결돼요.</p>
+          </div>
+
+          <!-- 쿠팡 파트너스 공유 카드 -->
+          <div class="card partners-card">
+            <div class="card-head">
+              <h3 class="card-title">쿠팡 파트너스 공유 카드</h3>
+              <span class="badge badge-accent">수익화</span>
+            </div>
+
+            <div id="partnerProxyBox" class="hidden">
+              <button id="btnPartnerProxy" class="btn btn-secondary btn-block" type="button">쿠팡 API로 가격·수익 링크 조회</button>
+              <p id="partnerProxyMsg" class="hint" role="status"></p>
+              <ul id="partnerProxyResults" class="result-list"></ul>
+            </div>
+
+            <label class="field-label" for="partnerLink">내 쿠팡 파트너스 간편링크</label>
+            <div class="input-row">
+              <input id="partnerLink" class="input" type="url" inputmode="url" autocomplete="off" placeholder="https://link.coupang.com/a/...">
+              <button id="btnPasteLink" class="btn btn-ghost" type="button">붙여넣기</button>
+            </div>
+            <p id="partnerLinkError" class="field-error" hidden></p>
+
+            <div class="two-col">
+              <div>
+                <label class="field-label" for="koreaPrice">한국 판매가·시세 (원)</label>
+                <input id="koreaPrice" class="input" type="text" inputmode="numeric" autocomplete="off" placeholder="예: 18,900">
+              </div>
+              <div>
+                <label class="field-label" for="cardMemo">짧은 메모 (선택)</label>
+                <input id="cardMemo" class="input" type="text" maxlength="80" autocomplete="off" placeholder="예: 일본 548엔, 국내 최저가">
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button id="btnSaveCard" class="btn btn-primary" type="button">보관함에 저장</button>
+              <button id="btnCopyShareLink" class="btn btn-secondary" type="button">공유 링크 복사</button>
+              <button id="btnShareCard" class="btn btn-ghost" type="button">공유하기</button>
+            </div>
+
+            <div id="sharePreview" class="share-preview" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ 탭 3: 계산기 ============ -->
+      <section id="view-calc" class="view" data-view="calc" aria-label="환율 및 차익 계산기">
+        <div class="view-head">
+          <div>
+            <h2>환율·차익 계산기</h2>
+            <p>일본 현지 가격과 한국 판매가로 예상 차익을 계산해요.</p>
+          </div>
+        </div>
+
+        <div class="card rate-card">
+          <div class="rate-top">
+            <div>
+              <span class="rate-label">오늘의 엔화 환율</span>
+              <div class="rate-big" id="rate100">100엔 = —</div>
+              <div class="rate-sub" id="rateMeta">불러오는 중…</div>
+            </div>
+            <button id="btnRefreshRate" class="btn btn-ghost btn-icon" type="button" title="환율 새로고침" aria-label="환율 새로고침">↻</button>
+          </div>
+          <div class="input-row rate-edit">
+            <label class="field-label" for="rateInput">1엔 =</label>
+            <input id="rateInput" class="input input-sm" type="text" inputmode="decimal" autocomplete="off" placeholder="8.28">
+            <span class="unit">원</span>
+            <button id="btnApplyRate" class="btn btn-ghost btn-sm" type="button">적용</button>
+          </div>
+          <p id="rateNote" class="hint"></p>
+        </div>
+
+        <div class="card" id="calcCard">
+          <div id="calcProductChip" class="current-product hidden"></div>
+
+          <div class="field">
+            <label class="field-label" for="jpyPrice">일본 현지 가격 (엔화)</label>
+            <div class="money-input">
+              <span class="money-prefix">¥</span>
+              <input id="jpyPrice" type="text" inputmode="decimal" autocomplete="off" placeholder="예: 598" aria-label="일본 현지 가격 엔화">
+            </div>
+          </div>
+
+          <label class="switch-row">
+            <input type="checkbox" id="taxFreeToggle" checked>
+            <span class="switch-ui" aria-hidden="true"></span>
+            <span class="switch-text"><strong>면세 10% 적용</strong><small>세금 포함 가격에서 소비세 10%를 빼고 계산해요</small></span>
+          </label>
+
+          <div class="calc-rows">
+            <div class="calc-row"><span>면세가</span><strong id="taxFreePrice">—</strong></div>
+            <div class="calc-row converted"><span>원화 환산가</span><strong id="convertedKrw">—</strong></div>
+          </div>
+
+          <hr class="divider">
+
+          <div class="field">
+            <label class="field-label" for="sellPrice">한국 판매가 (원)</label>
+            <div class="money-input">
+              <span class="money-prefix">₩</span>
+              <input id="sellPrice" type="text" inputmode="numeric" autocomplete="off" placeholder="예: 18,900" aria-label="한국 판매가 원">
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="extraCost">기타 비용 (원 · 선택)</label>
+            <div class="money-input">
+              <span class="money-prefix">₩</span>
+              <input id="extraCost" type="text" inputmode="numeric" autocomplete="off" placeholder="배송비·수수료 등 (없으면 비워두기)" aria-label="기타 비용 원">
+            </div>
+          </div>
+
+          <div class="quick-row" aria-label="판매가 빠른 설정">
+            <span class="quick-label">판매가</span>
+            <button class="chip-btn" type="button" data-markup="1.1">+10%</button>
+            <button class="chip-btn" type="button" data-markup="1.2">+20%</button>
+            <button class="chip-btn" type="button" data-markup="1.3">+30%</button>
+            <button class="chip-btn" type="button" data-markup="1.5">+50%</button>
+          </div>
+
+          <div class="profit-box" id="profitBox">
+            <div class="profit-main"><span>예상 차익</span><strong id="profitKrw">—</strong></div>
+            <div class="profit-side"><span>수익률</span><strong id="profitRate">—</strong></div>
+          </div>
+          <p class="hint">차익 = 한국 판매가 − 원화 환산가 − 기타 비용 · 수익률 = 차익 ÷ (원화 환산가 + 기타 비용) × 100</p>
+
+          <button id="btnCalcToCard" class="btn btn-secondary btn-block" type="button">이 계산을 비교·공유 카드에 반영</button>
+        </div>
+      </section>
+
+      <!-- ============ 탭 4: 보관함 ============ -->
+      <section id="view-saved" class="view" data-view="saved" aria-label="보관함">
+        <div class="view-head">
+          <div>
+            <h2>보관함 <span id="savedCount" class="count-pill">0</span></h2>
+            <p>저장한 추천 카드는 이 기기에만 보관돼요.</p>
+          </div>
+          <button id="btnClearSaved" class="btn btn-ghost btn-sm hidden" type="button">전체 삭제</button>
+        </div>
+        <div id="savedList" class="saved-list"></div>
+        <div id="savedEmpty" class="card empty-state">
+          <div class="empty-emoji" aria-hidden="true">🔖</div>
+          <p class="empty-title">보관함이 비어 있어요</p>
+          <p class="empty-desc">비교 탭에서 쿠팡 파트너스 간편링크와 판매가를 붙이고 저장해 보세요.</p>
+        </div>
+      </section>
+
+      <!-- ============ 탭 5: 설정 ============ -->
+      <section id="view-settings" class="view" data-view="settings" aria-label="설정">
+        <div class="view-head">
+          <div>
+            <h2>설정</h2>
+            <p>외부 API 연동과 앱 환경을 설정해요. 입력한 값은 이 브라우저에만 저장돼요.</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">Yahoo! 쇼핑 API</h3>
+            <span id="setYahooBadge" class="badge">미설정</span>
+          </div>
+          <label class="field-label" for="setYahooId">Yahoo! 쇼핑 Client ID (App ID)</label>
+          <div class="input-row">
+            <input id="setYahooId" class="input" type="text" autocomplete="off" placeholder="Yahoo! JAPAN 디벨로퍼스 Client ID">
+            <button id="btnSaveYahooId" class="btn btn-primary" type="button">저장</button>
+          </div>
+          <p class="hint">Yahoo! JAPAN 디벨로퍼스(<a href="https://e.developer.yahoo.co.jp/" target="_blank" rel="noopener noreferrer">e.developer.yahoo.co.jp</a>)에서 <b>Yahoo!ショッピング Web API</b>를 신청하면 무료로 발급돼요. 무료 호출 한도가 있어요.</p>
+
+          <label class="field-label" for="setYahooProxy">Yahoo API 프록시 URL (선택 · CORS 우회용)</label>
+          <div class="input-row">
+            <input id="setYahooProxy" class="input" type="url" autocomplete="off" placeholder="https://내-프록시.example.com/yahoo">
+            <button id="btnSaveYahooProxy" class="btn btn-primary" type="button">저장</button>
+          </div>
+          <p class="hint">Yahoo! API가 브라우저 직접 호출(CORS)을 막으면 이 주소로 호출해요: <code>GET {프록시 URL}?appid={Client ID}&amp;jan={바코드}</code> → Yahoo! 쇼핑 v3 itemSearch JSON 응답.</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">쿠팡 파트너스 프록시 (최종 승인 후)</h3>
+            <span id="setPartnerBadge" class="badge">미설정</span>
+          </div>
+          <label class="field-label" for="setPartnerProxy">파트너스 프록시 API 엔드포인트 URL</label>
+          <div class="input-row">
+            <input id="setPartnerProxy" class="input" type="url" autocomplete="off" placeholder="https://내-서버.example.com/coupang">
+            <button id="btnSavePartnerProxy" class="btn btn-primary" type="button">저장</button>
+          </div>
+          <p class="hint">쿠팡 파트너스 <b>최종 승인 후 API 키</b>를 받으면, 키를 숨길 수 있는 프록시(서버리스 함수 등)를 만들어 이 주소를 넣어 주세요. 사이트는 <code>GET {URL}?q={검색어}</code> → <code>{"items":[{"title","price","image","link"}]}</code> 응답을 기대하고, 비교 탭에서 실제 쿠팡 가격과 내 수익 링크를 바로 불러와요.</p>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">화면 테마</h3>
+          <div class="segmented" id="themeSegmented" role="group" aria-label="화면 테마">
+            <button class="seg-btn" type="button" data-theme-choice="auto">자동</button>
+            <button class="seg-btn" type="button" data-theme-choice="dark">다크</button>
+            <button class="seg-btn" type="button" data-theme-choice="light">라이트</button>
+          </div>
+
+          <h3 class="card-title mt">환율</h3>
+          <label class="switch-row compact">
+            <input type="checkbox" id="setAutoRate" checked>
+            <span class="switch-ui" aria-hidden="true"></span>
+            <span class="switch-text"><strong>앱 열 때 환율 자동 불러오기</strong><small>open.er-api.com 무료 API · 실패 시 기본값 사용</small></span>
+          </label>
+          <div class="input-row fallback-row">
+            <label class="field-label" for="setFallbackRate">오프라인 기본 환율 (1엔 =)</label>
+            <input id="setFallbackRate" class="input input-sm" type="text" inputmode="decimal" autocomplete="off" value="8.5">
+            <span class="unit">원</span>
+            <button id="btnSaveFallbackRate" class="btn btn-ghost btn-sm" type="button">저장</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">앱 설치</h3>
+          <p class="hint">크롬·엣지: 주소창 옆 설치 아이콘 또는 메뉴 → “앱 설치”. 아이폰 사파리: 공유 버튼 → “홈 화면에 추가”.</p>
+          <button id="btnInstall" class="btn btn-secondary btn-block hidden" type="button">홈 화면에 추가</button>
+        </div>
+
+        <div class="card">
+          <h3 class="card-title">데이터·정보</h3>
+          <p class="hint">보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요.</p>
+          <div class="btn-row">
+            <button id="btnResetSettings" class="btn btn-ghost" type="button">설정 초기화</button>
+            <button id="btnClearSaved2" class="btn btn-ghost danger" type="button">보관함 비우기</button>
+          </div>
+          <p class="hint app-version">옌스캔 v1.0.0 · 모바일 PWA</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <p>이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.</p>
+      <p class="footer-dim">일본 상품 정보: Open Food Facts · 환율: open.er-api.com · 데이터는 이 기기에만 저장</p>
+    </footer>
+
+    <nav class="tabbar" aria-label="주요 메뉴">
+      <button class="tab-btn active" type="button" data-tab="scan" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10.5 8v8M14 8v8M17 8v8"/></svg>
+        <span>스캔</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="compare">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+        <span>비교</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="calc">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/></svg>
+        <span>계산</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="saved">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
+        <span>보관함</span>
+      </button>
+      <button class="tab-btn" type="button" data-tab="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>설정</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.9/html5-qrcode.min.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

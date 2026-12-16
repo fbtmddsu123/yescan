@@ -1,0 +1,69 @@
+{
+  "id": "./",
+  "name": "옌스캔 — 일본 바코드 한국 가격비교",
+  "short_name": "옌스캔",
+  "description": "일본 상품 바코드(JAN/EAN)를 스캔해 상품 정보, 실시간 엔화 환산가, 크림·쿠팡·네이버쇼핑 최저가를 비교하는 모바일 웹앱",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "theme_color": "#0b1220",
+  "background_color": "#0b1220",
+  "categories": ["shopping", "utilities"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./screenshots/scan.png",
+      "sizes": "1080x1920",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "카메라로 일본 상품 바코드를 스캔하는 화면"
+    },
+    {
+      "src": "./screenshots/compare.png",
+      "sizes": "1080x1920",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "일본 상품 정보와 크림·쿠팡·네이버 최저가를 비교하는 화면"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "바코드 스캔",
+      "short_name": "스캔",
+      "description": "카메라로 일본 상품 바코드 스캔",
+      "url": "./?tab=scan",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "환율·차익 계산기",
+      "short_name": "계산기",
+      "description": "엔화 환산가와 예상 차익 계산",
+      "url": "./?tab=calc",
+      "icons": [{ "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

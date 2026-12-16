@@ -1,0 +1,2112 @@
+/* =========================================================
+   옌스캔 (YenScan) — 일본 상품 바코드 한국 가격비교 PWA
+   - 카메라 바코드 스캔 (html5-qrcode)
+   - Open Food Facts v2 상품 조회
+   - Yahoo! 쇼핑 v3 API (Client ID / 프록시, 선택)
+   - 실시간 JPY→KRW 환율 (open.er-api.com) + 차익 계산기
+   - 쿠팡 · 크림 · 네이버쇼핑 비교 + 쿠팡 파트너스 공유 카드
+   ========================================================= */
+(() => {
+  'use strict';
+
+  /* ---------------- 상수 ---------------- */
+  const STORAGE = {
+    settings: 'yenscan.settings.v1',
+    saved: 'yenscan.saved.v1',
+    current: 'yenscan.current.v1',
+    rate: 'yenscan.rate.v1',
+  };
+
+  const DEFAULT_SETTINGS = {
+    yahooClientId: '',
+    yahooProxyUrl: '',
+    partnerProxyUrl: '',
+    theme: 'auto',
+    autoRate: true,
+    fallbackRate: 8.5,
+  };
+
+  const DEFAULT_RATE = 8.5;
+  const RATE_URL = 'https://open.er-api.com/v6/latest/JPY';
+  const OFF_BASE = 'https://world.openfoodfacts.org/api/v2/product/';
+  const YAHOO_ENDPOINT = 'https://shopping.yahooapis.jp/ShoppingWebService/v3/itemSearch';
+  const DISCLOSURE = '이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
+  const TABS = ['scan', 'compare', 'calc', 'saved', 'settings'];
+  const SHARE_QRY = 'p';
+
+  /* ---------------- DOM 헬퍼 ---------------- */
+  const els = new Proxy({}, {
+    get(_, id) { return document.getElementById(String(id)); },
+  });
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  /* ---------------- 문자열/숫자 유틸 ---------------- */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+  }
+
+  function sanitizeStr(v, max = 200) {
+    return String(v == null ? '' : v)
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, max);
+  }
+
+  function safeUrl(raw, allowedPrefixes) {
+    if (typeof raw !== 'string') return '';
+    const s = raw.trim();
+    if (!s || s.length > 600) return '';
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'https:') return '';
+      const href = u.href;
+      if (Array.isArray(allowedPrefixes) && allowedPrefixes.length &&
+          !allowedPrefixes.some((p) => href.startsWith(p))) return '';
+      return href;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function isCoupangPartnerLink(v) {
+    return safeUrl(v, ['https://link.coupang.com/']) !== '';
+  }
+
+  function parseNumber(v) {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+    const s = String(v == null ? '' : v).replace(/[,\s₩¥원엔]/g, '').trim();
+    if (s === '') return NaN;
+    if (!/^-?\d+(\.\d+)?$/.test(s)) return NaN;
+    return Number(s);
+  }
+
+  function fmtInt(n) {
+    if (!Number.isFinite(n)) return '—';
+    return Math.round(n).toLocaleString('ko-KR');
+  }
+
+  function fmtNum(n) {
+    if (!Number.isFinite(n)) return '—';
+    return Number(n).toLocaleString('ko-KR', { maximumFractionDigits: 1 });
+  }
+
+  function won(n) {
+    if (!Number.isFinite(n)) return '—';
+    const neg = n < 0;
+    return (neg ? '-' : '') + '₩' + Math.round(Math.abs(n)).toLocaleString('ko-KR');
+  }
+
+  function fmtDateTime(ts) {
+    if (!ts) return '';
+    try {
+      return new Date(ts).toLocaleString('ko-KR', {
+        month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+      });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /* ---------------- localStorage ---------------- */
+  function readJSON(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      return JSON.parse(raw);
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* 저장 공간/시크릿 모드 */ }
+  }
+
+  function removeKey(key) {
+    try { localStorage.removeItem(key); } catch (_) { /* noop */ }
+  }
+
+  /* ---------------- 전역 상태 ---------------- */
+  let settings = { ...DEFAULT_SETTINGS };
+  let current = null;           // 현재 조회/편집 중인 상품
+  let activeTab = 'scan';
+  let rate = DEFAULT_RATE;
+  let rateInfo = { source: 'default', fetchedAt: 0, manual: false };
+  let rateFailed = false;
+  let lookupSeq = 0;
+  let lastInvalidCode = '';
+  let deferredInstallPrompt = null;
+  let persistTimer = null;
+  let toastTimer = null;
+
+  const scanner = {
+    instance: null,
+    running: false,
+    locked: false,
+    torchOn: false,
+    stopChain: Promise.resolve(),
+  };
+
+  /* =========================================================
+     설정 / 테마
+     ========================================================= */
+  function loadSettings() {
+    const raw = readJSON(STORAGE.settings, {});
+    const merged = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    for (const k of ['yahooClientId', 'yahooProxyUrl', 'partnerProxyUrl']) {
+      merged[k] = typeof merged[k] === 'string' ? merged[k].trim() : '';
+    }
+    if (!['auto', 'dark', 'light'].includes(merged.theme)) merged.theme = 'auto';
+    const fb = Number(merged.fallbackRate);
+    merged.fallbackRate = (Number.isFinite(fb) && fb > 0 && fb < 1000) ? fb : DEFAULT_SETTINGS.fallbackRate;
+    merged.autoRate = merged.autoRate !== false;
+    return merged;
+  }
+
+  function saveSettings() {
+    writeJSON(STORAGE.settings, settings);
+  }
+
+  const mqlDark = (window.matchMedia) ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function applyTheme() {
+    const pref = settings.theme || 'auto';
+    const resolved = pref === 'auto'
+      ? ((mqlDark && mqlDark.matches) ? 'dark' : 'light')
+      : pref;
+    document.documentElement.dataset.theme = resolved;
+    const meta = $('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0b1220' : '#f2f5fa');
+    $$('#themeSegmented .seg-btn').forEach((b) => {
+      const on = b.dataset.themeChoice === pref;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+  }
+
+  /* =========================================================
+     환율
+     ========================================================= */
+  function loadRateFromCache() {
+    const cached = readJSON(STORAGE.rate, null);
+    if (cached && Number.isFinite(Number(cached.rate)) && Number(cached.rate) > 0) {
+      rate = Number(cached.rate);
+      rateInfo = {
+        source: cached.source || 'cache',
+        fetchedAt: Number(cached.fetchedAt) || 0,
+        manual: !!cached.manual,
+      };
+    } else {
+      rate = settings.fallbackRate || DEFAULT_RATE;
+      rateInfo = { source: 'default', fetchedAt: 0, manual: false };
+    }
+  }
+
+  function persistRate() {
+    writeJSON(STORAGE.rate, {
+      rate,
+      source: rateInfo.source,
+      fetchedAt: rateInfo.fetchedAt,
+      manual: !!rateInfo.manual,
+    });
+  }
+
+  function formatRateInput(r) {
+    return String(Number(Number(r).toFixed(4)));
+  }
+
+  function renderRate() {
+    if (!els.rate100) return;
+    els.rateChipValue.textContent = '₩' + Math.round(rate * 100).toLocaleString('ko-KR');
+    els.rate100.textContent = '100엔 = ₩' + (rate * 100).toLocaleString('ko-KR', {
+      minimumFractionDigits: 2, maximumFractionDigits: 2,
+    });
+    let metaText;
+    if (rateFailed) {
+      metaText = '환율 서버에 연결하지 못해 저장된 값/기본값을 사용 중이에요';
+    } else if (rateInfo.manual) {
+      metaText = `1엔 = ${rate.toFixed(4)}원 · 직접 입력한 환율`;
+    } else if (rateInfo.source === 'api') {
+      metaText = `1엔 = ${rate.toFixed(4)}원 · ${fmtDateTime(rateInfo.fetchedAt)} 기준 · open.er-api.com`;
+    } else if (rateInfo.source === 'cache') {
+      metaText = `1엔 = ${rate.toFixed(4)}원 · 저장된 환율(${fmtDateTime(rateInfo.fetchedAt)})`;
+    } else {
+      metaText = `1엔 = ${rate.toFixed(4)}원 · 오프라인 기본값`;
+    }
+    els.rateMeta.textContent = metaText;
+    if (document.activeElement !== els.rateInput) els.rateInput.value = formatRateInput(rate);
+    if (els.rateNote) {
+      els.rateNote.textContent = '환율은 참고용이에요. 실제 카드 결제·환전 환율과 다를 수 있어요.';
+    }
+    if (els.setFallbackRate && document.activeElement !== els.setFallbackRate) {
+      els.setFallbackRate.value = String(settings.fallbackRate);
+    }
+    recalc();
+  }
+
+  async function fetchJsonWithTimeout(url, ms = 12000) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: { Accept: 'application/json' } });
+      if (!res.ok) {
+        const err = new Error('HTTP ' + res.status);
+        err.status = res.status;
+        throw err;
+      }
+      return await res.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function loadRate({ force = false } = {}) {
+    if (!force) {
+      if (rateInfo.manual) { renderRate(); return; }
+      if (!settings.autoRate) { renderRate(); return; }
+    }
+    if (els.btnRefreshRate) els.btnRefreshRate.disabled = true;
+    try {
+      const data = await fetchJsonWithTimeout(RATE_URL, 10000);
+      const krwRate = data && data.rates ? Number(data.rates.KRW) : NaN;
+      if (!Number.isFinite(krwRate) || krwRate <= 0) throw new Error('invalid rate');
+      rate = krwRate;
+      rateInfo = { source: 'api', fetchedAt: Date.now(), manual: false };
+      rateFailed = false;
+      persistRate();
+      renderRate();
+      renderSharePreview();
+      schedulePersist();
+      if (force) toast('오늘의 환율을 새로 불러왔어요');
+    } catch (_) {
+      rateFailed = true;
+      renderRate();
+      if (force) toast('환율을 불러오지 못했어요. 저장된 환율/기본값을 사용할게요');
+    } finally {
+      if (els.btnRefreshRate) els.btnRefreshRate.disabled = false;
+    }
+  }
+
+  function applyManualRate() {
+    const v = parseNumber(els.rateInput.value);
+    if (!Number.isFinite(v) || v <= 0 || v > 1000) {
+      toast('1엔 환율을 숫자로 입력해 주세요 (예: 8.28)');
+      els.rateInput.focus();
+      return;
+    }
+    rate = v;
+    rateInfo = { source: 'manual', fetchedAt: Date.now(), manual: true };
+    rateFailed = false;
+    persistRate();
+    renderRate();
+    renderSharePreview();
+    schedulePersist();
+    toast('환율을 적용했어요');
+  }
+
+  /* =========================================================
+     현재 상품 상태
+     ========================================================= */
+  function blankCurrent(barcode) {
+    return {
+      barcode: barcode || '',
+      name: '',
+      jpName: '',
+      brand: '',
+      quantity: '',
+      image: '',
+      source: '',            // 'off' | 'notfound' | 'manual' | 'yahoo' | 'shared' | ''
+      note: '',
+      nameEdited: false,
+      searchKeyword: '',
+      jpy: '',
+      taxFree: true,
+      sell: '',
+      extra: '',
+      partnerLink: '',
+      memo: '',
+      yahooItems: [],
+      partnerItems: [],
+      loading: false,
+      updatedAt: Date.now(),
+    };
+  }
+
+  function sanitizeYahooItem(it) {
+    if (!it || typeof it !== 'object') return null;
+    const name = sanitizeStr(it.name, 120);
+    if (!name) return null;
+    const price = Number(it.price);
+    return {
+      name,
+      price: Number.isFinite(price) && price > 0 ? price : 0,
+      url: safeUrl(it.url, ['https://']),
+      image: safeUrl(it.image, ['https://']),
+    };
+  }
+
+  function sanitizePartnerItem(it) {
+    if (!it || typeof it !== 'object') return null;
+    const title = sanitizeStr(it.title, 120);
+    const link = safeUrl(it.link, ['https://link.coupang.com/', 'https://www.coupang.com/']);
+    if (!title || !link) return null;
+    const price = Number(it.price);
+    return {
+      title,
+      price: Number.isFinite(price) && price > 0 ? price : 0,
+      image: safeUrl(it.image, ['https://']),
+      link,
+    };
+  }
+
+  function loadCurrentFromStorage() {
+    const c = readJSON(STORAGE.current, null);
+    if (!c || typeof c !== 'object') return null;
+    const barcode = String(c.barcode || '').replace(/\D/g, '').slice(0, 14);
+    if (!barcode) return null;
+    const cur = blankCurrent(barcode);
+    const strFields = ['name', 'jpName', 'brand', 'quantity', 'source', 'note', 'searchKeyword', 'jpy', 'sell', 'extra', 'memo'];
+    for (const k of strFields) {
+      if (typeof c[k] === 'string') cur[k] = c[k].slice(0, 300);
+    }
+    cur.name = sanitizeStr(cur.name, 120);
+    cur.jpName = sanitizeStr(cur.jpName, 160);
+    cur.brand = sanitizeStr(cur.brand, 60);
+    cur.quantity = sanitizeStr(cur.quantity, 40);
+    cur.memo = sanitizeStr(cur.memo, 80);
+    cur.jpy = sanitizeStr(cur.jpy, 16);
+    cur.sell = sanitizeStr(cur.sell, 16);
+    cur.extra = sanitizeStr(cur.extra, 16);
+    cur.image = safeUrl(c.image, ['https://']);
+    cur.partnerLink = isCoupangPartnerLink(c.partnerLink) ? String(c.partnerLink).trim() : '';
+    cur.taxFree = c.taxFree !== false;
+    cur.nameEdited = !!c.nameEdited;
+    cur.loading = false;
+    cur.yahooItems = Array.isArray(c.yahooItems)
+      ? c.yahooItems.slice(0, 12).map(sanitizeYahooItem).filter(Boolean) : [];
+    cur.partnerItems = Array.isArray(c.partnerItems)
+      ? c.partnerItems.slice(0, 12).map(sanitizePartnerItem).filter(Boolean) : [];
+    return cur;
+  }
+
+  function persistCurrentNow() {
+    if (!current) { removeKey(STORAGE.current); return; }
+    current.updatedAt = Date.now();
+    writeJSON(STORAGE.current, current);
+  }
+
+  function schedulePersist() {
+    clearTimeout(persistTimer);
+    persistTimer = setTimeout(persistCurrentNow, 250);
+  }
+
+  /* =========================================================
+     토스트 / 클립보드
+     ========================================================= */
+  function toast(msg) {
+    const t = els.toast;
+    if (!t) return;
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) { /* fallthrough */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function readClipboard() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        const text = await navigator.clipboard.readText();
+        return typeof text === 'string' ? text : '';
+      }
+    } catch (_) { /* 권한 거부 등 */ }
+    return null;
+  }
+
+  /* =========================================================
+     바코드
+     ========================================================= */
+  function normalizeBarcode(raw) {
+    return String(raw == null ? '' : raw).replace(/[^0-9]/g, '').slice(0, 14);
+  }
+
+  function isValidBarcode(digits) {
+    return /^\d+$/.test(digits) && [8, 12, 13].includes(digits.length);
+  }
+
+  function hasValidCheckDigit(code) {
+    if (!/^\d+$/.test(code) || ![8, 12, 13].includes(code.length)) return false;
+    const digits = code.split('').map(Number);
+    const check = digits.pop();
+    let sum = 0;
+    let w = 3;
+    for (let i = digits.length - 1; i >= 0; i--) {
+      sum += digits[i] * w;
+      w = w === 3 ? 1 : 3;
+    }
+    return ((10 - (sum % 10)) % 10) === check;
+  }
+
+  /* =========================================================
+     카메라 스캐너 (html5-qrcode)
+     ========================================================= */
+  function setScannerStatus(text, kind) {
+    const el = els.scannerStatus;
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'scanner-status' + (kind ? ' ' + kind : '');
+  }
+
+  function describeCameraError(err) {
+    const name = (err && err.name) || '';
+    const msg = (err && err.message) || String(err || '');
+    const all = name + ' ' + msg;
+    if (/NotAllowedError|PermissionDeniedError|SecurityError/i.test(all)) {
+      return '카메라 권한이 거부됐어요. 주소창의 자물쇠(또는 카메라) 아이콘 → 권한 허용 후 다시 눌러 주세요. 카카오톡·인스타그램 등 앱 내 브라우저에서는 카메라가 막힐 수 있으니 Chrome·Safari에서 열어 주세요.';
+    }
+    if (/NotFoundError|DevicesNotFoundError|no camera/i.test(all)) {
+      return '카메라를 찾을 수 없어요. 아래에서 바코드를 직접 입력해 주세요.';
+    }
+    if (/NotReadableError|TrackStartError/i.test(all)) {
+      return '다른 앱이 카메라를 사용 중이에요. 다른 앱을 닫고 다시 시도해 주세요.';
+    }
+    if (/OverconstrainedError/i.test(all)) {
+      return '이 기기의 카메라 설정을 지원하지 않아요. 다시 시도하거나 바코드를 직접 입력해 주세요.';
+    }
+    return '카메라를 시작하지 못했어요.' + (msg ? ' (' + msg + ')' : '') + ' 바코드를 직접 입력해 주세요.';
+  }
+
+  function resetScannerUI() {
+    els.scannerStage.classList.remove('scanning');
+    els.scannerControls.classList.add('hidden');
+    els.btnTorch.hidden = true;
+    els.btnTorch.textContent = '플래시 켜기';
+    els.btnTorch.setAttribute('aria-pressed', 'false');
+    els.zoomWrap.hidden = true;
+    els.btnStopScan.hidden = false;
+    scanner.torchOn = false;
+  }
+
+  function stopScanner() {
+    scanner.running = false;
+    scanner.locked = false;
+    scanner.torchOn = false;
+    const inst = scanner.instance;
+    scanner.instance = null;
+    scanner.stopChain = scanner.stopChain.then(async () => {
+      if (inst) {
+        try { if (inst.isScanning) await inst.stop(); } catch (_) { /* noop */ }
+        try { inst.clear(); } catch (_) { /* noop */ }
+      }
+      resetScannerUI();
+    }).catch(() => {});
+    return scanner.stopChain;
+  }
+
+  async function startScanner() {
+    if (scanner.running) return;
+    if (typeof Html5Qrcode === 'undefined' || typeof Html5QrcodeSupportedFormats === 'undefined') {
+      setScannerStatus('스캐너 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인한 뒤 새로고침해 주세요.', 'error');
+      return;
+    }
+    if (!window.isSecureContext) {
+      setScannerStatus('카메라는 HTTPS 주소에서만 사용할 수 있어요.', 'error');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setScannerStatus('이 브라우저는 카메라를 지원하지 않아요. 아래에서 바코드를 직접 입력해 주세요.', 'error');
+      return;
+    }
+
+    els.btnStartScan.disabled = true;
+    setScannerStatus('카메라 권한을 확인하는 중…');
+    await scanner.stopChain;
+
+    try {
+      const cams = await Html5Qrcode.getCameras();
+      if (!cams || cams.length === 0) {
+        const err = new Error('no camera');
+        err.name = 'NotFoundError';
+        throw err;
+      }
+      const back = cams.find((c) => /back|rear|environment|背面|後|outer/i.test(c.label || ''))
+        || (cams.length > 1 ? cams[cams.length - 1] : cams[0]);
+
+      const formats = [
+        Html5QrcodeSupportedFormats.EAN_13,
+        Html5QrcodeSupportedFormats.EAN_8,
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.CODE_128,
+      ];
+
+      const inst = new Html5Qrcode('reader', {
+        formatsToSupport: formats,
+        useBarCodeDetectorIfSupported: true,
+        verbose: false,
+      });
+      scanner.instance = inst;
+
+      const config = {
+        fps: 12,
+        qrbox: (vw, vh) => {
+          const w = Math.floor(Math.min(vw * 0.86, 340));
+          const h = Math.floor(Math.min(w * 0.5, vh * 0.5));
+          return { width: Math.max(140, w), height: Math.max(80, h) };
+        },
+        aspectRatio: 1.3333,
+        disableFlip: true,
+        videoConstraints: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      };
+
+      await inst.start(back.id, config, onScanSuccess, () => { /* 프레임마다 발생하는 미인식 콜백 무시 */ });
+
+      scanner.running = true;
+      scanner.locked = false;
+      scanner.torchOn = false;
+
+      els.scannerStage.classList.add('scanning');
+      els.scannerControls.classList.remove('hidden');
+      els.btnStopScan.hidden = false;
+      els.btnTorch.hidden = true;
+      els.btnTorch.textContent = '플래시 켜기';
+      els.btnTorch.setAttribute('aria-pressed', 'false');
+      els.zoomWrap.hidden = true;
+      setScannerStatus('바코드를 사각형 안에 맞춰 주세요', 'ok');
+
+      // 후면 카메라 기능(플래시·줌) 감지
+      try {
+        const caps = (typeof inst.getRunningTrackCapabilities === 'function')
+          ? inst.getRunningTrackCapabilities() : {};
+        if (caps && caps.torch) els.btnTorch.hidden = false;
+        if (caps && caps.zoom && typeof caps.zoom.max === 'number' &&
+            typeof caps.zoom.min === 'number' && caps.zoom.max > caps.zoom.min) {
+          els.zoomRange.min = String(caps.zoom.min);
+          els.zoomRange.max = String(caps.zoom.max);
+          els.zoomRange.step = String(caps.zoom.step || 0.1);
+          els.zoomRange.value = String(caps.zoom.min);
+          els.zoomWrap.hidden = false;
+        }
+      } catch (_) { /* 기능 감지 실패는 무시 */ }
+    } catch (err) {
+      scanner.instance = null;
+      scanner.running = false;
+      resetScannerUI();
+      setScannerStatus(describeCameraError(err), 'error');
+    } finally {
+      els.btnStartScan.disabled = false;
+    }
+  }
+
+  function onScanSuccess(decodedText) {
+    if (!scanner.running || scanner.locked) return;
+    const digits = normalizeBarcode(decodedText);
+    // EAN-13 / EAN-8 / UPC-A 이면서 체크디지트가 맞는 코드만 채택 (오인식 방지)
+    if (!isValidBarcode(digits) || !hasValidCheckDigit(digits)) return;
+    scanner.locked = true;
+    try { if (navigator.vibrate) navigator.vibrate(60); } catch (_) { /* noop */ }
+    stopScanner();
+    setScannerStatus('바코드를 인식했어요: ' + digits, 'ok');
+    handleBarcode(digits);
+  }
+
+  async function toggleTorch() {
+    if (!scanner.instance || !scanner.running) return;
+    const next = !scanner.torchOn;
+    try {
+      await scanner.instance.applyVideoConstraints({ advanced: [{ torch: next }] });
+      scanner.torchOn = next;
+      els.btnTorch.textContent = next ? '플래시 끄기' : '플래시 켜기';
+      els.btnTorch.setAttribute('aria-pressed', String(next));
+    } catch (_) {
+      toast('이 기기에서는 플래시를 지원하지 않아요');
+    }
+  }
+
+  async function applyZoom(value) {
+    if (!scanner.instance || !scanner.running) return;
+    try {
+      await scanner.instance.applyVideoConstraints({ advanced: [{ zoom: value }] });
+    } catch (_) { /* 무시 */ }
+  }
+
+  /* =========================================================
+     Open Food Facts / Yahoo / 파트너스 프록시
+     ========================================================= */
+  async function fetchOpenFoodFacts(barcode) {
+    const fields = 'code,status,product_name,product_name_ja,product_name_ko,brands,quantity,image_front_small_url,image_front_url';
+    const url = OFF_BASE + encodeURIComponent(barcode) + '.json?fields=' + fields;
+    try {
+      const data = await fetchJsonWithTimeout(url, 12000);
+      if (!data || Number(data.status) !== 1 || !data.product) return { found: false, error: 'notfound' };
+      const p = data.product;
+      const jpRaw = sanitizeStr(p.product_name_ja || p.product_name || '', 120);
+      const koName = sanitizeStr(p.product_name_ko || '', 120);
+      const brand = sanitizeStr(String(p.brands || '').split(',')[0] || '', 60);
+      const quantity = sanitizeStr(p.quantity || '', 40);
+      const name = koName || jpRaw || brand || '상품';
+      const jpName = sanitizeStr([brand, jpRaw, quantity].filter(Boolean).join(' · '), 160);
+      let image = String(p.image_front_small_url || p.image_front_url || '').trim();
+      image = safeUrl(image, ['https://']);
+      return { found: true, name, jpName, brand, quantity, image };
+    } catch (err) {
+      if (err && err.status === 404) return { found: false, error: 'notfound' };
+      return {
+        found: false,
+        error: (err && err.name === 'AbortError') ? 'timeout' : 'network',
+      };
+    }
+  }
+
+  function buildDefaultKeyword() {
+    if (!current) return '';
+    const parts = [current.brand, current.name, current.quantity].filter(Boolean);
+    return sanitizeStr(parts.join(' '), 100);
+  }
+
+  function getKeyword() {
+    if (!current) return '';
+    return sanitizeStr(current.searchKeyword || current.name || '', 100);
+  }
+
+  function extractYahooHits(data) {
+    let raw = [];
+    if (Array.isArray(data)) raw = data;
+    else if (data && Array.isArray(data.hits)) raw = data.hits;
+    else if (data && Array.isArray(data.items)) raw = data.items;
+    return raw.slice(0, 12).map((it) => {
+      if (!it || typeof it !== 'object') return null;
+      const name = sanitizeStr(it.name || it.title || '', 120);
+      const priceNum = Number(String(it.price != null ? it.price : (it.salePrice != null ? it.salePrice : '')).replace(/[^\d.]/g, ''));
+      const url = safeUrl(it.url || it.link || '', ['https://']);
+      const img = it.image && typeof it.image === 'object'
+        ? (it.image.small || it.image.medium || it.image.url || '')
+        : (it.image || it.imageUrl || '');
+      return sanitizeYahooItem({
+        name,
+        price: Number.isFinite(priceNum) ? priceNum : 0,
+        url,
+        image: img,
+      });
+    }).filter(Boolean);
+  }
+
+  function setYahooMsg(text) {
+    if (els.yahooMsg) els.yahooMsg.textContent = text || '';
+  }
+
+  async function searchYahoo() {
+    if (!current) return;
+    const appid = (settings.yahooClientId || '').trim();
+    if (!appid) {
+      setYahooMsg('설정 탭에서 Yahoo! 쇼핑 Client ID를 먼저 입력해 주세요.');
+      toast('설정 탭에서 Yahoo! Client ID를 입력해 주세요');
+      return;
+    }
+    const proxy = (settings.yahooProxyUrl || '').trim();
+    const barcode = current.barcode;
+    setYahooMsg('Yahoo! 쇼핑에서 조회 중…');
+    els.btnYahooSearch.disabled = true;
+    try {
+      let url;
+      if (proxy) {
+        url = proxy + (proxy.includes('?') ? '&' : '?') +
+          'appid=' + encodeURIComponent(appid) +
+          '&jan=' + encodeURIComponent(barcode) + '&results=10';
+      } else {
+        url = YAHOO_ENDPOINT + '?appid=' + encodeURIComponent(appid) +
+          '&jan_code=' + encodeURIComponent(barcode) + '&results=10';
+      }
+      let data = await fetchJsonWithTimeout(url, 12000);
+      let hits = extractYahooHits(data);
+
+      if (!hits.length) {
+        const kw = getKeyword();
+        if (kw) {
+          const url2 = proxy
+            ? proxy + (proxy.includes('?') ? '&' : '?') + 'appid=' + encodeURIComponent(appid) +
+              '&query=' + encodeURIComponent(kw) + '&results=10'
+            : YAHOO_ENDPOINT + '?appid=' + encodeURIComponent(appid) +
+              '&query=' + encodeURIComponent(kw) + '&results=10';
+          data = await fetchJsonWithTimeout(url2, 12000);
+          hits = extractYahooHits(data);
+        }
+      }
+
+      current.yahooItems = hits;
+      if (hits.length) setYahooMsg('Yahoo! 쇼핑 결과 ' + hits.length + '개 — 마음에 드는 상품의 "이름 적용"을 눌러 주세요.');
+      else setYahooMsg('Yahoo! 쇼핑에서 검색 결과가 없어요. 상품명을 바꿔 다시 시도하거나 아래 "Yahoo! JAPAN" 버튼으로 직접 확인해 보세요.');
+      persistCurrentNow();
+      renderYahooResults();
+    } catch (_) {
+      current.yahooItems = [];
+      renderYahooResults();
+      setYahooMsg('브라우저에서 Yahoo! API 직접 호출이 차단됐어요(CORS). 설정 탭에 프록시 URL을 넣거나, 아래 "Yahoo! JAPAN" 버튼으로 직접 확인해 주세요.');
+    } finally {
+      els.btnYahooSearch.disabled = false;
+    }
+  }
+
+  function renderYahooUI() {
+    const hasId = !!(settings.yahooClientId || '').trim();
+    const hasProxy = !!(settings.yahooProxyUrl || '').trim();
+    els.yahooBadge.textContent = hasId ? (hasProxy ? '프록시 설정됨' : '설정됨') : '미설정';
+    els.yahooBadge.className = 'badge' + (hasId ? ' badge-ok' : '');
+    els.yahooDesc.textContent = hasId
+      ? (hasProxy
+        ? 'Yahoo! 쇼핑 API를 프록시로 호출해 일본 판매가와 상품명을 불러와요.'
+        : 'Yahoo! 쇼핑 API로 바코드의 일본 판매가와 상품명을 불러와요.')
+      : '설정 탭에서 Yahoo! 쇼핑 Client ID를 입력하면 바코드로 일본 판매가와 상품명을 불러올 수 있어요.';
+    if (!hasId) setYahooMsg('');
+  }
+
+  function renderYahooResults() {
+    const items = (current && Array.isArray(current.yahooItems)) ? current.yahooItems : [];
+    if (!items.length) { els.yahooResults.innerHTML = ''; return; }
+    els.yahooResults.innerHTML = items.map((it, i) => {
+      const titleHtml = it.url
+        ? `<a class="result-title" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.name)}</a>`
+        : `<span class="result-title">${esc(it.name)}</span>`;
+      return `
+        <li class="result-item">
+          <div class="result-thumb">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '🛍️'}</div>
+          <div class="result-main">
+            ${titleHtml}
+            ${it.price > 0 ? `<span class="result-price">¥${esc(fmtNum(it.price))}</span>` : ''}
+          </div>
+          <div class="result-actions">
+            <button class="btn btn-ghost btn-sm" type="button" data-yahoo-idx="${i}">이름 적용</button>
+          </div>
+        </li>`;
+    }).join('');
+  }
+
+  function applyYahooItem(idx) {
+    if (!current) return;
+    const it = current.yahooItems[idx];
+    if (!it) return;
+    current.name = sanitizeStr(it.name, 120);
+    current.jpName = sanitizeStr(it.name, 160);
+    current.searchKeyword = sanitizeStr(it.name, 100);
+    if (it.price > 0 && !current.jpy) current.jpy = String(it.price);
+    if (it.image && !current.image) current.image = it.image;
+    if (current.source === 'notfound' || current.source === '') current.source = 'yahoo';
+    else current.nameEdited = true;
+    persistCurrentNow();
+    renderCompare();
+    renderCalc();
+    renderSharePreview();
+    toast('Yahoo! 쇼핑 상품명을 적용했어요');
+  }
+
+  function setPartnerProxyMsg(text) {
+    if (els.partnerProxyMsg) els.partnerProxyMsg.textContent = text || '';
+  }
+
+  async function searchPartnerProxy() {
+    if (!current) return;
+    const endpoint = (settings.partnerProxyUrl || '').trim();
+    if (!endpoint) { toast('설정 탭에서 파트너스 프록시 URL을 먼저 입력해 주세요'); return; }
+    const kw = getKeyword() || current.barcode;
+    if (!kw) { toast('검색어가 없어요'); return; }
+    els.btnPartnerProxy.disabled = true;
+    setPartnerProxyMsg('쿠팡 API로 조회 중…');
+    try {
+      const url = endpoint + (endpoint.includes('?') ? '&' : '?') + 'q=' + encodeURIComponent(kw);
+      const data = await fetchJsonWithTimeout(url, 15000);
+      const raw = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+      const items = raw.slice(0, 12).map((it) => sanitizePartnerItem({
+        title: it && (it.title || it.name),
+        price: it && (it.price != null ? it.price : it.salePrice),
+        image: it && (it.image || it.imageUrl),
+        link: it && (it.link || it.url || it.productUrl),
+      })).filter(Boolean);
+      current.partnerItems = items;
+      setPartnerProxyMsg(items.length
+        ? '쿠팡 결과 ' + items.length + '개 — "적용"을 누르면 링크와 가격이 채워져요.'
+        : '쿠팡 결과가 없어요. 검색어를 바꿔 보세요.');
+      persistCurrentNow();
+      renderPartnerProxyResults();
+    } catch (_) {
+      current.partnerItems = [];
+      renderPartnerProxyResults();
+      setPartnerProxyMsg('프록시 API 호출에 실패했어요. 주소와 응답 형식({"items":[{"title","price","image","link"}]})을 확인해 주세요.');
+    } finally {
+      els.btnPartnerProxy.disabled = false;
+    }
+  }
+
+  function renderPartnerProxyResults() {
+    const enabled = !!(settings.partnerProxyUrl || '').trim();
+    els.partnerProxyBox.classList.toggle('hidden', !enabled);
+    if (!enabled) { els.partnerProxyResults.innerHTML = ''; return; }
+    const items = (current && Array.isArray(current.partnerItems)) ? current.partnerItems : [];
+    if (!items.length) { els.partnerProxyResults.innerHTML = ''; return; }
+    els.partnerProxyResults.innerHTML = items.map((it, i) => `
+      <li class="result-item">
+        <div class="result-thumb">${it.image ? `<img src="${esc(it.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '🛒'}</div>
+        <div class="result-main">
+          <a class="result-title" href="${esc(it.link)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>
+          ${it.price > 0 ? `<span class="result-price">${esc(won(it.price))}</span>` : ''}
+        </div>
+        <div class="result-actions">
+          <button class="btn btn-ghost btn-sm" type="button" data-partner-idx="${i}">적용</button>
+        </div>
+      </li>`).join('');
+  }
+
+  function applyPartnerItem(idx) {
+    if (!current) return;
+    const it = current.partnerItems[idx];
+    if (!it) return;
+    current.partnerLink = it.link;
+    els.partnerLink.value = it.link;
+    if (it.price > 0) {
+      const sellStr = String(Math.round(it.price));
+      current.sell = sellStr;
+      els.koreaPrice.value = fmtInt(it.price);
+      els.sellPrice.value = fmtInt(it.price);
+    }
+    hideError(els.partnerLinkError);
+    persistCurrentNow();
+    renderSharePreview();
+    recalc();
+    toast('쿠팡 상품 링크와 가격을 적용했어요');
+  }
+
+  /* =========================================================
+     상품 조회 플로우
+     ========================================================= */
+  async function handleBarcode(rawBarcode) {
+    const barcode = normalizeBarcode(rawBarcode);
+    if (!isValidBarcode(barcode)) {
+      toast('바코드 숫자를 확인해 주세요 (8·12·13자리)');
+      return;
+    }
+    const seq = ++lookupSeq;
+    stopScanner();
+    current = blankCurrent(barcode);
+    current.loading = true;
+    persistCurrentNow();
+    els.pasteName.value = '';
+    hideError(els.manualError);
+    els.manualBarcode.value = '';
+    renderCompare();
+    renderCalc();
+    renderSharePreview();
+    setTab('compare');
+
+    const off = await fetchOpenFoodFacts(barcode);
+    if (seq !== lookupSeq) return; // 더 최신 조회가 시작됨
+    current.loading = false;
+    if (off.found) {
+      current.source = 'off';
+      current.name = off.name;
+      current.jpName = off.jpName;
+      current.brand = off.brand;
+      current.quantity = off.quantity;
+      current.image = off.image;
+      current.searchKeyword = buildDefaultKeyword();
+      current.note = '';
+    } else {
+      current.source = 'notfound';
+      current.name = '';
+      current.jpName = '';
+      current.brand = '';
+      current.quantity = '';
+      current.image = '';
+      current.searchKeyword = '';
+      current.note = off.error === 'network' || off.error === 'timeout'
+        ? '네트워크 오류로 상품 정보를 불러오지 못했어요. 아래에서 직접 찾아보세요.'
+        : '';
+    }
+    persistCurrentNow();
+    renderCompare();
+    renderCalc();
+    renderSharePreview();
+
+    if (off.found) {
+      toast('상품 정보를 불러왔어요');
+    } else if (settings.yahooClientId) {
+      searchYahoo();
+    }
+  }
+
+  /* =========================================================
+     비교 탭 렌더
+     ========================================================= */
+  function hideError(el) { if (el) { el.hidden = true; el.textContent = ''; } }
+  function showError(el, msg) { if (el) { el.hidden = false; el.textContent = msg; } }
+
+  function sourceLabel(src) {
+    switch (src) {
+      case 'off': return 'Open Food Facts';
+      case 'notfound': return 'DB 미등록';
+      case 'manual': return '직접 입력';
+      case 'yahoo': return 'Yahoo! 쇼핑';
+      case 'shared': return '공유 카드';
+      default: return '상품 정보';
+    }
+  }
+
+  function noteText() {
+    if (!current) return '';
+    if (current.loading) return '';
+    if (current.nameEdited) return '직접 입력한 상품명이 적용돼 있어요.';
+    if (current.source === 'off') return 'Open Food Facts에서 불러온 정보예요.';
+    if (current.source === 'notfound') return 'Open Food Facts에 등록되지 않은 상품이에요. 아래에서 상품명을 확인해 주세요.';
+    if (current.source === 'yahoo') return 'Yahoo! 쇼핑 결과에서 가져온 상품명이에요.';
+    if (current.source === 'manual') return '직접 입력한 상품명이에요.';
+    return current.note || '';
+  }
+
+  function updateLookupLinks() {
+    const q = encodeURIComponent(current.barcode || '');
+    els.lookGoogle.href = 'https://www.google.com/search?q=' + q;
+    els.lookYahoo.href = 'https://search.yahoo.co.jp/search?p=' + q;
+    els.lookRakuten.href = 'https://search.rakuten.co.jp/search/mall/' + q + '/';
+    els.lookAmazon.href = 'https://www.amazon.co.jp/s?k=' + q;
+  }
+
+  function updateCompareLinks() {
+    const kw = getKeyword() || (current ? current.barcode : '') || '';
+    const q = encodeURIComponent(kw);
+    els.linkCoupang.href = 'https://www.coupang.com/np/search?q=' + q;
+    els.linkKream.href = 'https://kream.co.kr/search?keyword=' + q;
+    els.linkNaver.href = 'https://search.shopping.naver.com/search/all?query=' + q + '&sort=price_asc';
+  }
+
+  function renderProductImage() {
+    const img = els.productImage;
+    const ph = els.productPlaceholder;
+    if (current && current.image) {
+      img.onerror = () => { img.hidden = true; ph.hidden = false; };
+      img.src = current.image;
+      img.hidden = false;
+      ph.hidden = true;
+    } else {
+      img.hidden = true;
+      img.removeAttribute('src');
+      ph.hidden = false;
+    }
+  }
+
+  function renderCompare() {
+    if (!els.compareEmpty) return;
+    if (!current) {
+      els.compareEmpty.classList.remove('hidden');
+      els.compareBody.classList.add('hidden');
+      return;
+    }
+    els.compareEmpty.classList.add('hidden');
+    els.compareBody.classList.remove('hidden');
+
+    els.productLoading.classList.toggle('hidden', !current.loading);
+
+    // 상품 카드
+    let title = current.name;
+    if (!title) title = current.loading ? '조회 중…' : '상품명 미확인';
+    els.productName.textContent = title;
+
+    const metaParts = [];
+    if (current.brand) metaParts.push(current.brand);
+    if (current.quantity) metaParts.push(current.quantity);
+    els.productMeta.textContent = metaParts.join(' · ');
+
+    els.productNote.textContent = noteText();
+
+    els.productSource.textContent = current.loading ? '조회 중…' : sourceLabel(current.source);
+    let badgeCls = 'badge';
+    if (current.source === 'notfound') badgeCls += ' badge-warn';
+    else if (current.source === 'off') badgeCls += ' badge-ok';
+    els.productSource.className = badgeCls;
+
+    els.productBarcodeBtn.textContent = current.barcode || '—';
+    els.productBarcodeBtn.title = '바코드 복사';
+
+    renderProductImage();
+
+    els.notFoundCard.classList.toggle('hidden', !(current.loading === false && current.source === 'notfound'));
+
+    updateLookupLinks();
+    updateCompareLinks();
+
+    if (document.activeElement !== els.searchKeyword) {
+      els.searchKeyword.value = current.searchKeyword || '';
+    }
+
+    renderYahooUI();
+    renderPartnerProxyResults();
+
+    if (document.activeElement !== els.partnerLink) els.partnerLink.value = current.partnerLink || '';
+    if (document.activeElement !== els.cardMemo) els.cardMemo.value = current.memo || '';
+    if (document.activeElement !== els.koreaPrice) els.koreaPrice.value = current.sell || '';
+
+    renderSharePreview();
+  }
+
+  /* =========================================================
+     계산기
+     ========================================================= */
+  function recalc() {
+    if (!els.jpyPrice) return;
+    const jpyText = els.jpyPrice.value.trim();
+    const jpy = parseNumber(jpyText);
+    const taxFree = els.taxFreeToggle.checked;
+    const hasJpy = jpyText !== '' && Number.isFinite(jpy) && jpy > 0;
+
+    let eff = NaN;
+    let krw = NaN;
+    if (hasJpy) {
+      eff = taxFree ? (jpy / 1.1) : jpy;
+      krw = eff * rate;
+      els.taxFreePrice.textContent = taxFree
+        ? `¥${fmtNum(eff)} (세금 ¥${fmtNum(jpy - eff)} 제외)`
+        : `¥${fmtNum(jpy)} (세금 포함)`;
+      els.convertedKrw.textContent = won(krw);
+    } else {
+      els.taxFreePrice.textContent = '—';
+      els.convertedKrw.textContent = '—';
+    }
+
+    const sellText = els.sellPrice.value.trim();
+    const sell = parseNumber(sellText);
+    const extra = parseNumber(els.extraCost.value);
+    const extraVal = Number.isFinite(extra) && extra > 0 ? extra : 0;
+    const hasSell = sellText !== '' && Number.isFinite(sell) && sell >= 0;
+
+    if (Number.isFinite(krw) && hasSell) {
+      const profit = sell - krw - extraVal;
+      const cost = krw + extraVal;
+      const margin = cost > 0 ? (profit / cost) * 100 : NaN;
+      els.profitKrw.textContent = (profit > 0 ? '+' : '') + won(profit);
+      els.profitRate.textContent = Number.isFinite(margin)
+        ? (margin > 0 ? '+' : '') + margin.toFixed(1) + '%'
+        : '—';
+      els.profitBox.classList.toggle('positive', profit > 0);
+      els.profitBox.classList.toggle('negative', profit < 0);
+    } else {
+      els.profitKrw.textContent = '—';
+      els.profitRate.textContent = '—';
+      els.profitBox.classList.remove('positive', 'negative');
+    }
+  }
+
+  function renderCalc() {
+    if (!els.calcProductChip) return;
+    if (current) {
+      els.calcProductChip.classList.remove('hidden');
+      els.calcProductChip.innerHTML =
+        `<span>현재 상품: ${esc(current.name || '상품명 미확인')}</span>` +
+        '<button type="button" data-calc-action="open-compare">비교 탭 보기</button>';
+      if (document.activeElement !== els.jpyPrice) els.jpyPrice.value = current.jpy || '';
+      els.taxFreeToggle.checked = current.taxFree !== false;
+      if (document.activeElement !== els.sellPrice) els.sellPrice.value = current.sell || '';
+      if (document.activeElement !== els.extraCost) els.extraCost.value = current.extra || '';
+      if (document.activeElement !== els.koreaPrice) els.koreaPrice.value = current.sell || '';
+    } else {
+      els.calcProductChip.classList.add('hidden');
+      els.calcProductChip.innerHTML = '';
+    }
+    recalc();
+  }
+
+  /* =========================================================
+     공유 카드 (인코딩/디코딩)
+     ========================================================= */
+  function sharePayload() {
+    if (!current) return null;
+    return {
+      v: 1,
+      c: current.barcode || '',
+      n: sanitizeStr(current.name, 120),
+      j: sanitizeStr(current.jpName, 160),
+      b: sanitizeStr(current.brand, 60),
+      q: sanitizeStr(current.quantity, 40),
+      i: safeUrl(current.image, ['https://']).slice(0, 300),
+      y: String(current.jpy || '').slice(0, 16),
+      t: current.taxFree ? 1 : 0,
+      s: String(current.sell || '').slice(0, 16),
+      e: String(current.extra || '').slice(0, 16),
+      l: isCoupangPartnerLink(current.partnerLink) ? current.partnerLink.trim().slice(0, 300) : '',
+      m: sanitizeStr(current.memo, 120),
+      r: Number(rate.toFixed(4)),
+    };
+  }
+
+  function payloadFromItem(it) {
+    if (!it || typeof it !== 'object') return null;
+    return {
+      v: 1,
+      c: String(it.barcode || '').replace(/\D/g, '').slice(0, 14),
+      n: sanitizeStr(it.name, 120),
+      j: sanitizeStr(it.jpName, 160),
+      b: sanitizeStr(it.brand, 60),
+      q: sanitizeStr(it.quantity, 40),
+      i: safeUrl(it.image, ['https://']).slice(0, 300),
+      y: String(it.jpy || '').slice(0, 16),
+      t: it.taxFree ? 1 : 0,
+      s: String(it.sell || '').slice(0, 16),
+      e: String(it.extra || '').slice(0, 16),
+      l: isCoupangPartnerLink(it.partnerLink) ? String(it.partnerLink).trim().slice(0, 300) : '',
+      m: sanitizeStr(it.memo, 120),
+      r: Number(rate.toFixed(4)),
+    };
+  }
+
+  function encodePayload(obj) {
+    const json = JSON.stringify(obj);
+    const bytes = new TextEncoder().encode(json);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodePayload(str) {
+    try {
+      if (!str || typeof str !== 'string' || str.length > 4000) return null;
+      const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
+      const bin = atob(b64 + pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const obj = JSON.parse(new TextDecoder().decode(bytes));
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+      return obj;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function buildShareUrlFromPayload(payload) {
+    return location.origin + location.pathname + '?' + SHARE_QRY + '=' + encodePayload(payload);
+  }
+
+  function shareTextFromPayload(p, url) {
+    const lines = [];
+    lines.push('【옌스캔 추천】 ' + (p.n || '일본 상품'));
+    const jpy = parseNumber(p.y);
+    const r = Number(p.r) > 0 ? Number(p.r) : rate;
+    const sell = parseNumber(p.s);
+    if (Number.isFinite(jpy) && jpy > 0) {
+      const eff = p.t ? jpy / 1.1 : jpy;
+      lines.push('일본 현지가 ¥' + fmtNum(jpy) + (p.t ? ' (면세 적용)' : '') +
+        ' → 약 ' + won(eff * r));
+    }
+    if (Number.isFinite(sell) && sell > 0) lines.push('한국 판매가 ' + won(sell));
+    if (p.m) lines.push(String(p.m));
+    if (p.l) lines.push('🛒 쿠팡에서 보기: ' + p.l);
+    if (url) lines.push('👉 ' + url);
+    lines.push('※ ' + DISCLOSURE);
+    return lines.join('\n');
+  }
+
+  function renderSharePreview() {
+    if (!els.sharePreview) return;
+    if (!current) {
+      els.sharePreview.innerHTML = '<div class="preview-card"><div class="preview-empty">상품을 조회하면 공유 카드 미리보기가 표시돼요.</div></div>';
+      return;
+    }
+    const p = sharePayload();
+    if (!p.n && !p.c) { els.sharePreview.innerHTML = ''; return; }
+    const jpy = parseNumber(p.y);
+    const r = Number(p.r) > 0 ? Number(p.r) : rate;
+    const bits = [];
+    if (Number.isFinite(jpy) && jpy > 0) {
+      const eff = p.t ? jpy / 1.1 : jpy;
+      bits.push('¥' + fmtNum(jpy) + ' → ' + won(eff * r));
+    }
+    const sell = parseNumber(p.s);
+    if (Number.isFinite(sell) && sell > 0) bits.push('판매가 <strong>' + esc(won(sell)) + '</strong>');
+    if (!bits.length) bits.push('가격 미입력');
+    const hasLink = !!p.l;
+
+    els.sharePreview.innerHTML = `
+      <div class="preview-card">
+        <div class="preview-label">공유 카드 미리보기</div>
+        <div class="preview-body">
+          <div class="preview-thumb">${p.i ? `<img src="${esc(p.i)}" alt="" referrerpolicy="no-referrer">` : '📦'}</div>
+          <div class="preview-text">
+            <div class="preview-name">${esc(p.n || '상품명 미확인')}</div>
+            <div class="preview-price">${bits.join(' · ')}</div>
+          </div>
+        </div>
+        ${p.m ? `<div class="saved-memo">${esc(p.m)}</div>` : ''}
+        <div class="preview-cta">${hasLink ? '🛒 쿠팡에서 보기 → 수익 링크 연결됨' : '쿠팡 파트너스 간편링크를 붙이면 수익 링크가 연결돼요'}</div>
+      </div>`;
+  }
+
+  function validatePartnerLinkField() {
+    const val = els.partnerLink.value.trim();
+    if (!val) { hideError(els.partnerLinkError); return true; }
+    if (!isCoupangPartnerLink(val)) {
+      showError(els.partnerLinkError, '쿠팡 파트너스 간편링크는 https://link.coupang.com/ 로 시작해야 해요.');
+      return false;
+    }
+    hideError(els.partnerLinkError);
+    return true;
+  }
+
+  async function copyShareLink() {
+    if (!current) return;
+    if (!validatePartnerLinkField()) { toast('파트너스 간편링크를 확인해 주세요'); return; }
+    const p = sharePayload();
+    if (!p.l) {
+      toast('쿠팡 파트너스 간편링크를 먼저 붙여넣어 주세요');
+      els.partnerLink.focus();
+      return;
+    }
+    const url = buildShareUrlFromPayload(p);
+    const ok = await copyText(url);
+    toast(ok ? '공유 링크를 복사했어요' : '복사에 실패했어요. 길게 눌러 직접 복사해 주세요');
+    if (ok) saveToSaved({ silent: true });
+  }
+
+  async function shareCurrentCard() {
+    if (!current) return;
+    if (!validatePartnerLinkField()) { toast('파트너스 간편링크를 확인해 주세요'); return; }
+    const p = sharePayload();
+    if (!p.l) {
+      toast('쿠팡 파트너스 간편링크를 먼저 붙여넣어 주세요');
+      els.partnerLink.focus();
+      return;
+    }
+    await shareOrCopy(p, { saveAfter: true });
+  }
+
+  async function shareOrCopy(p, opts = {}) {
+    const url = buildShareUrlFromPayload(p);
+    const text = shareTextFromPayload(p, url);
+    if (opts.saveAfter) saveToSaved({ silent: true });
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: (p.n || '옌스캔 추천 상품'), text, url });
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    const ok = await copyText(text);
+    toast(ok ? '공유 문구를 복사했어요. 붙여넣어 공유해 보세요' : '복사에 실패했어요');
+  }
+
+  /* =========================================================
+     공유 링크(?p=) 열었을 때 보여주는 카드
+     ========================================================= */
+  function showSharedCard(encoded) {
+    const p = decodePayload(encoded);
+    if (!p) { toast('공유 링크가 올바르지 않아요'); return false; }
+
+    const name = sanitizeStr(p.n, 120) || '공유된 상품';
+    const jp = sanitizeStr(p.j, 160);
+    const barcode = String(p.c || '').replace(/\D/g, '').slice(0, 14);
+    const image = safeUrl(p.i, ['https://']);
+    const jpy = parseNumber(p.y);
+    const taxFree = !!p.t;
+    const sell = parseNumber(p.s);
+    const link = safeUrl(p.l, ['https://link.coupang.com/']);
+    const memo = sanitizeStr(p.m, 120);
+    const r = Number(p.r) > 0 ? Number(p.r) : rate;
+
+    let krw = NaN;
+    if (Number.isFinite(jpy) && jpy > 0) {
+      const eff = taxFree ? jpy / 1.1 : jpy;
+      krw = eff * r;
+    }
+
+    const priceBoxes = [];
+    if (Number.isFinite(krw)) {
+      priceBoxes.push(`<div class="shared-price-box"><span>일본 현지가${taxFree ? ' (면세)' : ''}</span><strong>¥${esc(fmtNum(jpy))}</strong></div>`);
+      priceBoxes.push(`<div class="shared-price-box highlight"><span>원화 환산가</span><strong>${esc(won(krw))}</strong></div>`);
+    }
+    if (Number.isFinite(sell) && sell > 0) {
+      priceBoxes.push(`<div class="shared-price-box highlight"><span>추천 판매가</span><strong>${esc(won(sell))}</strong></div>`);
+      if (Number.isFinite(krw)) {
+        const profit = sell - krw;
+        priceBoxes.push(`<div class="shared-price-box"><span>예상 차익</span><strong>${profit > 0 ? '+' : ''}${esc(won(profit))}</strong></div>`);
+      }
+    }
+
+    els.sharedView.innerHTML = `
+      <div class="shared-card">
+        <span class="shared-eyebrow">🔗 공유된 추천 상품</span>
+        <div class="shared-product">
+          <div class="product-media">
+            ${image ? `<img src="${esc(image)}" alt="상품 이미지" referrerpolicy="no-referrer">` : '<div class="product-placeholder" aria-hidden="true">📦</div>'}
+          </div>
+          <div class="shared-body">
+            <div class="shared-name">${esc(name)}</div>
+            ${jp && jp !== name ? `<div class="shared-jp">${esc(jp)}</div>` : ''}
+            ${barcode ? `<div class="product-badges" style="margin-top:6px"><span class="barcode-chip">${esc(barcode)}</span></div>` : ''}
+          </div>
+        </div>
+        ${priceBoxes.length ? `<div class="shared-prices">${priceBoxes.join('')}</div>` : ''}
+        ${memo ? `<div class="shared-memo">${esc(memo)}</div>` : ''}
+        ${link ? `<a class="shared-cta" href="${esc(link)}" target="_blank" rel="noopener noreferrer sponsored">🛒 쿠팡에서 보기 →</a>` : ''}
+        <div class="shared-disclosure">${esc(DISCLOSURE)}</div>
+        <div class="shared-actions">
+          <button class="btn btn-primary" type="button" data-shared-action="save">내 보관함에 저장</button>
+          <button class="btn btn-secondary" type="button" data-shared-action="scan" data-barcode="${esc(barcode)}">이 상품 다시 조회</button>
+          <button class="btn btn-ghost" type="button" data-shared-action="close">닫기</button>
+        </div>
+      </div>`;
+
+    // 공유 카드에서 바로 보관함 저장할 수 있도록 payload 보관
+    els.sharedView.dataset.payload = encoded;
+    els.sharedView.classList.remove('hidden');
+    return true;
+  }
+
+  function closeSharedCard() {
+    els.sharedView.classList.add('hidden');
+    els.sharedView.innerHTML = '';
+    delete els.sharedView.dataset.payload;
+    try {
+      const url = new URL(location.href);
+      url.searchParams.delete(SHARE_QRY);
+      history.replaceState(null, '', url.pathname + (url.search ? url.search : '') + url.hash);
+    } catch (_) { /* noop */ }
+  }
+
+  function saveSharedPayload(p) {
+    const entry = {
+      id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      savedAt: Date.now(),
+      barcode: String(p.c || '').replace(/\D/g, '').slice(0, 14),
+      name: sanitizeStr(p.n, 120) || '공유된 상품',
+      jpName: sanitizeStr(p.j, 160),
+      brand: sanitizeStr(p.b, 60),
+      quantity: sanitizeStr(p.q, 40),
+      image: safeUrl(p.i, ['https://']),
+      searchKeyword: sanitizeStr(p.n, 100),
+      jpy: sanitizeStr(p.y, 16),
+      taxFree: !!p.t,
+      sell: sanitizeStr(p.s, 16),
+      extra: sanitizeStr(p.e, 16),
+      partnerLink: safeUrl(p.l, ['https://link.coupang.com/']),
+      memo: sanitizeStr(p.m, 120),
+      source: 'shared',
+    };
+    const items = loadSaved();
+    const idx = entry.barcode ? items.findIndex((x) => x && x.barcode && x.barcode === entry.barcode) : -1;
+    if (idx >= 0) { entry.id = items[idx].id; items[idx] = entry; }
+    else items.unshift(entry);
+    writeJSON(STORAGE.saved, items.slice(0, 100));
+    renderSaved();
+    toast(idx >= 0 ? '보관함의 기존 항목을 업데이트했어요' : '보관함에 저장했어요');
+  }
+
+  /* =========================================================
+     보관함
+     ========================================================= */
+  function loadSaved() {
+    const arr = readJSON(STORAGE.saved, []);
+    return Array.isArray(arr) ? arr.filter((x) => x && typeof x === 'object') : [];
+  }
+
+  function saveToSaved({ silent = false } = {}) {
+    if (!current) return null;
+    if (current.partnerLink && !isCoupangPartnerLink(current.partnerLink)) {
+      showError(els.partnerLinkError, '쿠팡 파트너스 간편링크는 https://link.coupang.com/ 로 시작해야 해요.');
+      toast('파트너스 간편링크를 확인해 주세요');
+      els.partnerLink.focus();
+      return null;
+    }
+    const items = loadSaved();
+    const entry = {
+      id: '',
+      savedAt: Date.now(),
+      barcode: current.barcode || '',
+      name: sanitizeStr(current.name, 120) || '상품명 미확인',
+      jpName: sanitizeStr(current.jpName, 160),
+      brand: sanitizeStr(current.brand, 60),
+      quantity: sanitizeStr(current.quantity, 40),
+      image: safeUrl(current.image, ['https://']),
+      searchKeyword: sanitizeStr(current.searchKeyword, 100),
+      jpy: String(current.jpy || '').slice(0, 16),
+      taxFree: current.taxFree !== false,
+      sell: String(current.sell || '').slice(0, 16),
+      extra: String(current.extra || '').slice(0, 16),
+      partnerLink: isCoupangPartnerLink(current.partnerLink) ? current.partnerLink.trim() : '',
+      memo: sanitizeStr(current.memo, 80),
+      source: current.source || '',
+    };
+    const idx = entry.barcode ? items.findIndex((x) => x && x.barcode && x.barcode === entry.barcode) : -1;
+    if (idx >= 0) {
+      entry.id = items[idx].id || ('c' + Date.now().toString(36));
+      entry.savedAt = Date.now();
+      items[idx] = entry;
+    } else {
+      entry.id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+      items.unshift(entry);
+    }
+    writeJSON(STORAGE.saved, items.slice(0, 100));
+    if (!silent) toast(idx >= 0 ? '보관함의 기존 항목을 업데이트했어요' : '보관함에 저장했어요');
+    renderSaved();
+    return entry;
+  }
+
+  function itemHtml(it) {
+    const id = esc(String(it.id || ''));
+    const name = sanitizeStr(it.name, 120) || '상품명 미확인';
+    const image = safeUrl(it.image, ['https://']);
+    const barcode = String(it.barcode || '').replace(/\D/g, '');
+    const date = it.savedAt ? new Date(it.savedAt).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' }) : '';
+
+    const tags = [];
+    const jpy = parseNumber(it.jpy);
+    const taxFree = it.taxFree !== false;
+    if (Number.isFinite(jpy) && jpy > 0) {
+      const eff = taxFree ? jpy / 1.1 : jpy;
+      tags.push(`<span class="price-tag">¥${esc(fmtNum(jpy))}${taxFree ? ' 면세' : ''} → ${esc(won(eff * rate))}</span>`);
+    }
+    const sell = parseNumber(it.sell);
+    if (Number.isFinite(sell) && sell > 0) {
+      tags.push(`<span class="price-tag sell">판매 ${esc(won(sell))}</span>`);
+      if (Number.isFinite(jpy) && jpy > 0) {
+        const eff = taxFree ? jpy / 1.1 : jpy;
+        const extra = parseNumber(it.extra);
+        const extraVal = Number.isFinite(extra) && extra > 0 ? extra : 0;
+        const profit = sell - eff * rate - extraVal;
+        tags.push(`<span class="price-tag ${profit >= 0 ? 'profit' : 'loss'}">차익 ${profit > 0 ? '+' : ''}${esc(won(profit))}</span>`);
+      }
+    }
+    if (isCoupangPartnerLink(it.partnerLink)) tags.push('<span class="price-tag link">수익 링크</span>');
+
+    return `
+      <div class="saved-item" data-id="${id}">
+        <div class="saved-top">
+          <div class="saved-thumb">${image ? `<img src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '📦'}</div>
+          <div class="saved-info">
+            <div class="saved-name">${esc(name)}</div>
+            <div class="saved-sub">${barcode ? esc(barcode) + ' · ' : ''}${esc(date)}</div>
+          </div>
+        </div>
+        ${tags.length ? `<div class="saved-prices">${tags.join('')}</div>` : ''}
+        ${it.memo ? `<div class="saved-memo">${esc(sanitizeStr(it.memo, 120))}</div>` : ''}
+        <div class="saved-actions">
+          <button class="btn btn-primary" type="button" data-saved-action="copy-link" data-id="${id}">링크 복사</button>
+          <button class="btn btn-secondary" type="button" data-saved-action="share" data-id="${id}">공유</button>
+          <button class="btn btn-ghost" type="button" data-saved-action="load" data-id="${id}">불러오기</button>
+          <button class="btn btn-ghost danger" type="button" data-saved-action="delete" data-id="${id}">삭제</button>
+        </div>
+      </div>`;
+  }
+
+  function renderSaved() {
+    if (!els.savedList) return;
+    const items = loadSaved();
+    els.savedCount.textContent = String(items.length);
+    els.btnClearSaved.classList.toggle('hidden', items.length === 0);
+    els.savedEmpty.classList.toggle('hidden', items.length > 0);
+    els.savedList.innerHTML = items.map(itemHtml).join('');
+  }
+
+  function itemToCurrent(it) {
+    const c = blankCurrent(String(it.barcode || '').replace(/\D/g, '').slice(0, 14));
+    c.name = sanitizeStr(it.name, 120);
+    c.jpName = sanitizeStr(it.jpName, 160);
+    c.brand = sanitizeStr(it.brand, 60);
+    c.quantity = sanitizeStr(it.quantity, 40);
+    c.image = safeUrl(it.image, ['https://']);
+    c.source = it.source || (c.name ? 'manual' : '');
+    c.searchKeyword = sanitizeStr(it.searchKeyword, 100) || c.name;
+    c.jpy = String(it.jpy || '').slice(0, 16);
+    c.taxFree = it.taxFree !== false;
+    c.sell = String(it.sell || '').slice(0, 16);
+    c.extra = String(it.extra || '').slice(0, 16);
+    c.partnerLink = isCoupangPartnerLink(it.partnerLink) ? String(it.partnerLink).trim() : '';
+    c.memo = sanitizeStr(it.memo, 80);
+    c.yahooItems = [];
+    c.partnerItems = [];
+    return c;
+  }
+
+  async function handleSavedAction(action, id) {
+    const items = loadSaved();
+    const it = items.find((x) => String(x.id) === String(id));
+    if (!it) return;
+
+    if (action === 'delete') {
+      if (!window.confirm('이 항목을 보관함에서 삭제할까요?')) return;
+      const next = items.filter((x) => String(x.id) !== String(id));
+      writeJSON(STORAGE.saved, next);
+      renderSaved();
+      toast('삭제했어요');
+      return;
+    }
+    if (action === 'load') {
+      current = itemToCurrent(it);
+      persistCurrentNow();
+      renderAll();
+      setTab('compare');
+      toast('보관함에서 불러왔어요');
+      return;
+    }
+    if (action === 'copy-link' || action === 'share') {
+      const p = payloadFromItem(it);
+      if (!p) return;
+      if (action === 'share') { await shareOrCopy(p); return; }
+      if (!p.l) { toast('이 항목에는 쿠팡 파트너스 링크가 없어요'); return; }
+      const url = buildShareUrlFromPayload(p);
+      const ok = await copyText(url);
+      toast(ok ? '공유 링크를 복사했어요' : '복사에 실패했어요');
+    }
+  }
+
+  function clearSaved() {
+    if (loadSaved().length === 0) return;
+    if (!window.confirm('보관함의 모든 항목을 삭제할까요?')) return;
+    removeKey(STORAGE.saved);
+    renderSaved();
+    toast('보관함을 비웠어요');
+  }
+
+  /* =========================================================
+     설정 탭 렌더/저장
+     ========================================================= */
+  function renderSettings() {
+    if (!els.setYahooId) return;
+    if (document.activeElement !== els.setYahooId) els.setYahooId.value = settings.yahooClientId || '';
+    if (document.activeElement !== els.setYahooProxy) els.setYahooProxy.value = settings.yahooProxyUrl || '';
+    if (document.activeElement !== els.setPartnerProxy) els.setPartnerProxy.value = settings.partnerProxyUrl || '';
+
+    const hasYahoo = !!(settings.yahooClientId || '').trim();
+    els.setYahooBadge.textContent = hasYahoo ? '설정됨' : '미설정';
+    els.setYahooBadge.className = 'badge' + (hasYahoo ? ' badge-ok' : '');
+
+    const hasPartner = !!(settings.partnerProxyUrl || '').trim();
+    els.setPartnerBadge.textContent = hasPartner ? '설정됨' : '미설정';
+    els.setPartnerBadge.className = 'badge' + (hasPartner ? ' badge-ok' : '');
+
+    els.setAutoRate.checked = settings.autoRate !== false;
+    if (document.activeElement !== els.setFallbackRate) {
+      els.setFallbackRate.value = String(settings.fallbackRate);
+    }
+    applyTheme();
+  }
+
+  function normalizeUrlInput(v) {
+    const s = String(v || '').trim();
+    if (!s) return '';
+    try {
+      const u = new URL(s);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      return u.href;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* =========================================================
+     탭 전환
+     ========================================================= */
+  function setTab(tab, opts = {}) {
+    if (!TABS.includes(tab)) tab = 'scan';
+    activeTab = tab;
+    $$('.tab-btn').forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle('active', on);
+      if (on) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    });
+    $$('.view').forEach((v) => v.classList.toggle('active', v.dataset.view === tab));
+    if (tab !== 'scan') stopScanner();
+    if (tab === 'saved') renderSaved();
+    if (tab === 'settings') renderSettings();
+    if (tab === 'compare') renderCompare();
+    if (tab === 'calc') renderCalc();
+    if (opts.scroll !== false) {
+      try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_) { window.scrollTo(0, 0); }
+    }
+  }
+
+  /* =========================================================
+     전체 렌더
+     ========================================================= */
+  function renderAll() {
+    renderCompare();
+    renderCalc();
+    renderSharePreview();
+    renderSaved();
+    renderSettings();
+    renderRate();
+    renderPartnerProxyResults();
+  }
+
+  /* =========================================================
+     URL 파라미터 처리 (?p= 공유 카드, ?tab=)
+     ========================================================= */
+  function handleUrlParams() {
+    let params;
+    try { params = new URLSearchParams(location.search); } catch (_) { return; }
+    const p = params.get(SHARE_QRY);
+    if (p) showSharedCard(p);
+    const tab = params.get('tab');
+    if (tab && TABS.includes(tab)) {
+      setTab(tab);
+      try {
+        const url = new URL(location.href);
+        url.searchParams.delete('tab');
+        history.replaceState(null, '', url.pathname + (url.search ? url.search : '') + url.hash);
+      } catch (_) { /* noop */ }
+    }
+  }
+
+  /* =========================================================
+     입력값 콤마 포맷 (blur 시)
+     ========================================================= */
+  function bindCommaFormat(el, allowDecimal) {
+    if (!el) return;
+    el.addEventListener('blur', () => {
+      const raw = el.value.trim();
+      if (!raw) return;
+      const n = parseNumber(raw);
+      if (!Number.isFinite(n)) return;
+      el.value = allowDecimal
+        ? n.toLocaleString('ko-KR', { maximumFractionDigits: 2 })
+        : Math.round(n).toLocaleString('ko-KR');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  /* =========================================================
+     이벤트 바인딩
+     ========================================================= */
+  function bindEvents() {
+    // 탭바
+    $$('.tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setTab(btn.dataset.tab));
+    });
+    els.rateChip.addEventListener('click', () => setTab('calc'));
+    els.btnGoScan.addEventListener('click', () => setTab('scan'));
+    els.btnEmptyToScan.addEventListener('click', () => setTab('scan'));
+
+    // 샘플 상품
+    els.sampleGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('.sample-item');
+      if (!btn) return;
+      handleBarcode(btn.dataset.barcode);
+    });
+
+    // 수동 바코드 입력
+    els.manualBarcode.addEventListener('input', () => {
+      const v = els.manualBarcode.value.replace(/\D/g, '').slice(0, 13);
+      if (v !== els.manualBarcode.value) els.manualBarcode.value = v;
+      hideError(els.manualError);
+      lastInvalidCode = '';
+    });
+    els.manualForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const code = normalizeBarcode(els.manualBarcode.value);
+      if (!isValidBarcode(code)) {
+        showError(els.manualError, '바코드 숫자 8·12·13자리를 입력해 주세요.');
+        return;
+      }
+      if (!hasValidCheckDigit(code)) {
+        if (lastInvalidCode === code) {
+          lastInvalidCode = '';
+          hideError(els.manualError);
+          handleBarcode(code);
+        } else {
+          lastInvalidCode = code;
+          showError(els.manualError, '체크디지트가 맞지 않는 바코드예요. 그래도 조회하려면 한 번 더 눌러 주세요.');
+        }
+        return;
+      }
+      lastInvalidCode = '';
+      hideError(els.manualError);
+      handleBarcode(code);
+    });
+
+    // 스캐너
+    els.btnStartScan.addEventListener('click', startScanner);
+    els.btnStopScan.addEventListener('click', () => {
+      stopScanner();
+      setScannerStatus('스캔을 중지했어요.');
+    });
+    els.btnTorch.addEventListener('click', toggleTorch);
+    els.zoomRange.addEventListener('change', () => applyZoom(Number(els.zoomRange.value)));
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && scanner.running) stopScanner();
+    });
+
+    // 상품 카드
+    els.productBarcodeBtn.addEventListener('click', async () => {
+      if (!current || !current.barcode) return;
+      const ok = await copyText(current.barcode);
+      toast(ok ? '바코드를 복사했어요: ' + current.barcode : '복사에 실패했어요');
+    });
+
+    // 상품명 붙여넣기
+    els.btnPasteClipboard.addEventListener('click', async () => {
+      const text = await readClipboard();
+      if (text === null) {
+        toast('클립보드 읽기 권한이 없어요. 입력칸을 길게 눌러 직접 붙여넣어 주세요');
+        els.pasteName.focus();
+        return;
+      }
+      const clean = sanitizeStr(text, 120);
+      if (!clean) { toast('클립보드가 비어 있어요'); return; }
+      els.pasteName.value = clean;
+      els.pasteName.focus();
+      toast('붙여넣었어요. 아래 "적용"을 눌러 주세요');
+    });
+    els.btnApplyName.addEventListener('click', () => {
+      if (!current) return;
+      const name = sanitizeStr(els.pasteName.value, 120);
+      if (!name) { toast('적용할 상품명을 입력해 주세요'); els.pasteName.focus(); return; }
+      current.name = name;
+      if (!current.jpName) current.jpName = name.slice(0, 160);
+      current.searchKeyword = name.slice(0, 100);
+      if (current.source === 'notfound' || !current.source) current.source = 'manual';
+      else current.nameEdited = true;
+      persistCurrentNow();
+      renderCompare();
+      renderCalc();
+      renderSharePreview();
+      toast('상품명을 적용했어요');
+    });
+
+    // 검색어
+    els.searchKeyword.addEventListener('input', () => {
+      if (!current) return;
+      current.searchKeyword = els.searchKeyword.value.slice(0, 100);
+      updateCompareLinks();
+      schedulePersist();
+      renderSharePreview();
+    });
+    els.btnResetKeyword.addEventListener('click', () => {
+      if (!current) return;
+      current.searchKeyword = buildDefaultKeyword();
+      renderCompare();
+      schedulePersist();
+    });
+
+    // Yahoo
+    els.btnYahooSearch.addEventListener('click', () => {
+      if (!settings.yahooClientId) {
+        toast('설정 탭에서 Yahoo! 쇼핑 Client ID를 먼저 입력해 주세요');
+        setTab('settings');
+        return;
+      }
+      searchYahoo();
+    });
+    els.yahooResults.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-yahoo-idx]');
+      if (!btn) return;
+      applyYahooItem(Number(btn.dataset.yahooIdx));
+    });
+
+    // 파트너스 프록시
+    els.btnPartnerProxy.addEventListener('click', searchPartnerProxy);
+    els.partnerProxyResults.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-partner-idx]');
+      if (!btn) return;
+      applyPartnerItem(Number(btn.dataset.partnerIdx));
+    });
+
+    // 파트너스 링크/판매가/메모
+    els.partnerLink.addEventListener('input', () => {
+      if (!current) return;
+      current.partnerLink = els.partnerLink.value.trim();
+      hideError(els.partnerLinkError);
+      schedulePersist();
+      renderSharePreview();
+    });
+    els.partnerLink.addEventListener('blur', validatePartnerLinkField);
+    els.btnPasteLink.addEventListener('click', async () => {
+      const text = await readClipboard();
+      if (text === null) {
+        toast('클립보드 읽기 권한이 없어요. 입력칸을 길게 눌러 직접 붙여넣어 주세요');
+        els.partnerLink.focus();
+        return;
+      }
+      const clean = String(text || '').trim();
+      if (!clean) { toast('클립보드가 비어 있어요'); return; }
+      els.partnerLink.value = clean;
+      els.partnerLink.dispatchEvent(new Event('input', { bubbles: true }));
+      els.partnerLink.dispatchEvent(new Event('blur'));
+      if (isCoupangPartnerLink(clean)) toast('파트너스 간편링크를 붙여넣었어요');
+    });
+    els.cardMemo.addEventListener('input', () => {
+      if (!current) return;
+      current.memo = els.cardMemo.value.slice(0, 80);
+      schedulePersist();
+      renderSharePreview();
+    });
+    els.koreaPrice.addEventListener('input', () => {
+      if (els.sellPrice.value !== els.koreaPrice.value) els.sellPrice.value = els.koreaPrice.value;
+      if (current) { current.sell = els.koreaPrice.value.trim(); schedulePersist(); }
+      recalc();
+      renderSharePreview();
+    });
+    els.btnSaveCard.addEventListener('click', () => { saveToSaved(); renderSharePreview(); });
+    els.btnCopyShareLink.addEventListener('click', copyShareLink);
+    els.btnShareCard.addEventListener('click', shareCurrentCard);
+
+    // 계산기
+    els.jpyPrice.addEventListener('input', () => {
+      if (current) { current.jpy = els.jpyPrice.value.trim(); schedulePersist(); }
+      recalc();
+    });
+    els.taxFreeToggle.addEventListener('change', () => {
+      if (current) { current.taxFree = els.taxFreeToggle.checked; schedulePersist(); renderSharePreview(); }
+      recalc();
+    });
+    els.sellPrice.addEventListener('input', () => {
+      if (els.koreaPrice.value !== els.sellPrice.value) els.koreaPrice.value = els.sellPrice.value;
+      if (current) { current.sell = els.sellPrice.value.trim(); schedulePersist(); }
+      recalc();
+      renderSharePreview();
+    });
+    els.extraCost.addEventListener('input', () => {
+      if (current) { current.extra = els.extraCost.value.trim(); schedulePersist(); }
+      recalc();
+    });
+    els.calcProductChip.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-calc-action="open-compare"]');
+      if (btn) setTab('compare');
+    });
+    $$('.quick-row .chip-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const factor = Number(btn.dataset.markup);
+        const jpy = parseNumber(els.jpyPrice.value);
+        if (!Number.isFinite(jpy) || jpy <= 0) {
+          toast('일본 현지 가격을 먼저 입력해 주세요');
+          els.jpyPrice.focus();
+          return;
+        }
+        const taxFree = els.taxFreeToggle.checked;
+        const eff = taxFree ? jpy / 1.1 : jpy;
+        const extra = parseNumber(els.extraCost.value);
+        const extraVal = Number.isFinite(extra) && extra > 0 ? extra : 0;
+        const suggested = Math.ceil(((eff * rate + extraVal) * factor) / 100) * 100;
+        const str = String(suggested);
+        els.sellPrice.value = suggested.toLocaleString('ko-KR');
+        els.koreaPrice.value = els.sellPrice.value;
+        if (current) { current.sell = str; schedulePersist(); }
+        recalc();
+        renderSharePreview();
+        toast('판매가를 ' + won(suggested) + '로 설정했어요');
+      });
+    });
+    els.btnCalcToCard.addEventListener('click', () => {
+      if (!current) {
+        toast('먼저 스캔 탭에서 상품을 조회해 주세요');
+        setTab('scan');
+        return;
+      }
+      setTab('compare');
+      const target = $('.partners-card');
+      if (target && target.scrollIntoView) {
+        setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    });
+    bindCommaFormat(els.jpyPrice, true);
+    bindCommaFormat(els.sellPrice, false);
+    bindCommaFormat(els.extraCost, false);
+    bindCommaFormat(els.koreaPrice, false);
+
+    // 환율
+    els.btnRefreshRate.addEventListener('click', () => loadRate({ force: true }));
+    els.btnApplyRate.addEventListener('click', applyManualRate);
+    els.rateInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); applyManualRate(); }
+    });
+
+    // 보관함
+    els.savedList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-saved-action]');
+      if (!btn) return;
+      handleSavedAction(btn.dataset.savedAction, btn.dataset.id);
+    });
+    els.btnClearSaved.addEventListener('click', clearSaved);
+    els.btnClearSaved2.addEventListener('click', clearSaved);
+
+    // 공유 카드 뷰
+    els.sharedView.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-shared-action]');
+      if (!btn) return;
+      const action = btn.dataset.sharedAction;
+      if (action === 'close') { closeSharedCard(); return; }
+      if (action === 'save') {
+        const encoded = els.sharedView.dataset.payload || '';
+        const p = decodePayload(encoded);
+        if (p) saveSharedPayload(p);
+        return;
+      }
+      if (action === 'scan') {
+        const code = normalizeBarcode(btn.dataset.barcode || '');
+        closeSharedCard();
+        if (isValidBarcode(code)) handleBarcode(code);
+        else setTab('scan');
+      }
+    });
+
+    // 설정
+    els.btnSaveYahooId.addEventListener('click', () => {
+      settings.yahooClientId = els.setYahooId.value.trim();
+      saveSettings();
+      renderSettings();
+      renderCompare();
+      toast(settings.yahooClientId ? 'Yahoo! 쇼핑 Client ID를 저장했어요' : 'Yahoo! 쇼핑 Client ID를 비웠어요');
+    });
+    els.btnSaveYahooProxy.addEventListener('click', () => {
+      const raw = els.setYahooProxy.value.trim();
+      const norm = normalizeUrlInput(raw);
+      if (norm === null) { toast('http(s)로 시작하는 올바른 URL을 입력해 주세요'); return; }
+      settings.yahooProxyUrl = norm;
+      saveSettings();
+      renderSettings();
+      renderCompare();
+      toast(norm ? 'Yahoo API 프록시 URL을 저장했어요' : '프록시 URL을 비웠어요');
+    });
+    els.btnSavePartnerProxy.addEventListener('click', () => {
+      const raw = els.setPartnerProxy.value.trim();
+      const norm = normalizeUrlInput(raw);
+      if (norm === null) { toast('http(s)로 시작하는 올바른 URL을 입력해 주세요'); return; }
+      settings.partnerProxyUrl = norm;
+      saveSettings();
+      renderSettings();
+      renderCompare();
+      toast(norm ? '파트너스 프록시 URL을 저장했어요' : '프록시 URL을 비웠어요');
+    });
+    els.themeSegmented.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-theme-choice]');
+      if (!btn) return;
+      settings.theme = btn.dataset.themeChoice;
+      saveSettings();
+      applyTheme();
+    });
+    els.setAutoRate.addEventListener('change', () => {
+      settings.autoRate = els.setAutoRate.checked;
+      saveSettings();
+      if (settings.autoRate && !rateInfo.manual) loadRate();
+    });
+    els.btnSaveFallbackRate.addEventListener('click', () => {
+      const v = parseNumber(els.setFallbackRate.value);
+      if (!Number.isFinite(v) || v <= 0 || v > 1000) {
+        toast('0보다 크고 1000보다 작은 숫자를 입력해 주세요');
+        return;
+      }
+      settings.fallbackRate = v;
+      saveSettings();
+      if (rateInfo.source === 'default') { rate = v; renderRate(); renderSharePreview(); }
+      toast('오프라인 기본 환율을 저장했어요');
+    });
+    els.btnResetSettings.addEventListener('click', () => {
+      if (!window.confirm('설정을 기본값으로 되돌릴까요? (보관함은 유지돼요)')) return;
+      settings = { ...DEFAULT_SETTINGS };
+      saveSettings();
+      applyTheme();
+      renderSettings();
+      renderCompare();
+      toast('설정을 초기화했어요');
+    });
+    els.btnInstall.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) {
+        toast('설치 버튼을 지금은 쓸 수 없어요. 브라우저 메뉴에서 "앱 설치"를 눌러 주세요');
+        return;
+      }
+      deferredInstallPrompt.prompt();
+      try { await deferredInstallPrompt.userChoice; } catch (_) { /* noop */ }
+      deferredInstallPrompt = null;
+      els.btnInstall.classList.add('hidden');
+    });
+
+    // 설치 프롬프트
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      els.btnInstall.classList.remove('hidden');
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      els.btnInstall.classList.add('hidden');
+      toast('앱을 설치했어요');
+    });
+
+    // 이미지 로드 실패 시 숨김
+    document.addEventListener('error', (e) => {
+      const t = e.target;
+      if (t && t.tagName === 'IMG' && t !== els.productImage) {
+        t.style.visibility = 'hidden';
+      }
+    }, true);
+
+    // 시스템 테마 변경 시
+    if (mqlDark) {
+      const onChange = () => { if (settings.theme === 'auto') applyTheme(); };
+      if (mqlDark.addEventListener) mqlDark.addEventListener('change', onChange);
+      else if (mqlDark.addListener) mqlDark.addListener(onChange);
+    }
+  }
+
+  /* =========================================================
+     서비스 워커
+     ========================================================= */
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    const okProto = location.protocol === 'https:' ||
+      location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+    if (!okProto) return;
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('[yenscan] service worker registration failed:', err && err.message);
+      });
+    });
+  }
+
+  /* =========================================================
+     초기화
+     ========================================================= */
+  function init() {
+    settings = loadSettings();
+    applyTheme();
+    loadRateFromCache();
+    current = loadCurrentFromStorage();
+    bindEvents();
+    renderAll();
+    handleUrlParams();
+    loadRate();
+    registerServiceWorker();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
