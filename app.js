@@ -1539,7 +1539,7 @@
     cur.kreamQuery = sanitizeStr(v.kreamQuery, 80) ||
       sanitizeStr([brand, modelCode].filter(Boolean).join(' '), 80);
     cur.vision = { confidence: sanitizeStr(v.confidence, 10), notes: sanitizeStr(v.notes, 40) };
-    cur.searchKeyword = sanitizeStr([brand, nameKo || nameEn].filter(Boolean).join(' ') || title, 100);
+    cur.searchKeyword = sanitizeStr([brand, nameKo || nameEn || modelCode].filter(Boolean).join(' ') || title, 100);
     if (v.priceJpy) {
       cur.jpy = String(v.priceJpy);
       // 税込 가격이면 면세 10% 계산을 켜고, 税抜 가격이면 그대로 둔다
@@ -1651,7 +1651,10 @@
   }
 
   function updateLookupLinks() {
-    const q = encodeURIComponent(current.barcode || getKeyword() || '');
+    // 일본 상품 정보 더 찾아보기: 바코드 → 품번 → 택 바코드 → 검색어 순으로 쓴다
+    const q = encodeURIComponent(
+      current.barcode || current.modelCode || current.tagBarcode || getKeyword() || ''
+    );
     els.lookGoogle.href = 'https://www.google.com/search?q=' + q;
     els.lookYahoo.href = 'https://search.yahoo.co.jp/search?p=' + q;
     els.lookRakuten.href = 'https://search.rakuten.co.jp/search/mall/' + q + '/';
@@ -1704,7 +1707,7 @@
       parts.push(`일본 <b>¥${esc(fmtNum(jpy))}</b>`);
     }
     parts.push(taxFree
-      ? `<span class="pp-dim">면세 ¥${esc(fmtNum(eff))}</span>`
+      ? `<span class="pp-dim">면세 ¥${esc(fmtInt(eff))}</span>`
       : '<span class="pp-dim">세금 포함가 그대로</span>');
     parts.push(`→ 약 <b>${esc(won(eff * rate))}</b>`);
     el.innerHTML = parts.join(' ');
@@ -1754,7 +1757,10 @@
     const metaParts = [];
     if (current.brand) metaParts.push(current.brand);
     if (current.quantity) metaParts.push(current.quantity);
-    if (current.modelCode) metaParts.push('품번 ' + current.modelCode);
+    // 상품명이 이미 품번으로 시작하면 메타에서 중복 표시하지 않음
+    if (current.modelCode && !String(current.name || '').includes(current.modelCode)) {
+      metaParts.push('품번 ' + current.modelCode);
+    }
     els.productMeta.textContent = metaParts.join(' · ');
 
     renderProductPriceLine();
