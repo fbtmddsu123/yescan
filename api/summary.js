@@ -8,14 +8,19 @@
    ========================================================= */
 
 const GEMINI_MODEL = 'gemini-flash-lite-latest';
+// 1차 모델이 503(과부하)·429(쿼터)일 때만 순서대로 넘어가는 대체 모델
+const GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CACHE_SIZE = 300;
 const RATE_WINDOW_MS = 60 * 1000;
 const TEXT_RATE_MAX = 12;     // IP당 분당 텍스트 요약 횟수
 const VISION_RATE_MAX = 6;    // IP당 분당 사진 인식 횟수 (이미지 토큰이 더 비쌈)
 const MAX_IMAGE_B64 = 3500000; // base64 약 3.5MB (원본 약 2.6MB)까지 허용
-const VISION_TIMEOUT_MS = 25000;
-const TEXT_TIMEOUT_MS = 10000;
+const VISION_TIMEOUT_MS = 15000;   // 모델 1회 시도 한도
+const VISION_DEADLINE_MS = 40000;  // 전체 재시도 포함 한도
+const TEXT_TIMEOUT_MS = 8000;
+const TEXT_DEADLINE_MS = 20000;
 const VISION_CATEGORIES = ['의류', '신발', '가방', '패션잡화', '화장품', '식품', '생활잡화', '기타'];
 
 // Warm serverless instance용 인메모리 캐시 및 레이트 리밋
@@ -108,25 +113,76 @@ function parseAiJson(rawText) {
   }
 }
 
-function callGemini(apiKey, parts, opts) {
+function callGeminiModel(apiKey, model, parts, opts) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs);
-  return fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts }],
-        generationConfig: {
-          temperature: opts.temperature,
-          maxOutputTokens: opts.maxOutputTokens,
-          responseMimeType: 'application/json',
-        },
-      }),
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  return fetch(url, {
+    method: 'POST',
+    signal: ctrl.signal,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: {
+        temperature: opts.temperature,
+        maxOutputTokens: opts.maxOutputTokens,
+        responseMimeType: 'application/json',
+      },
+    }),
+  }).then(async (res) => {
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      return { ok: true, model, data };
     }
-  ).finally(() => clearTimeout(timer));
+    const detail = await res.text().catch(() => '');
+    return { ok: false, model, status: res.status, detail: String(detail).slice(0, 160) };
+  }).catch((err) => ({
+    ok: false,
+    model,
+    status: 0,
+    abort: !!(err && err.name === 'AbortError'),
+    detail: String((err && err.message) || '').slice(0, 120),
+  })).finally(() => clearTimeout(timer));
+}
+
+// 1차 모델이 과부하·한도일 때만 대체 모델로 재시도 (전체 시간 한도 안에서)
+async function generateWithFallback(apiKey, parts, opts) {
+  const models = opts.models && opts.models.length ? opts.models : [GEMINI_MODEL];
+  let last = null;
+  for (const model of models) {
+    const remaining = opts.deadlineAt - Date.now();
+    if (remaining < 2000) break;
+    const attempt = await callGeminiModel(apiKey, model, parts, {
+      ...opts,
+      timeoutMs: Math.min(opts.timeoutMs, remaining),
+    });
+    if (attempt.ok) return attempt;
+    last = attempt;
+    if (!RETRYABLE_STATUS.has(attempt.status)) return attempt;
+  }
+  return last || { ok: false, model: models[0], status: 0, detail: 'no_attempt' };
+}
+
+function upstreamFailure(res, r, messages) {
+  const status = (r && r.status) || 0;
+  if (r && r.abort) {
+    return res.status(504).json({ ok: false, error: 'timeout', message: messages.timeout });
+  }
+  if (status === 429) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({ ok: false, error: 'rate_limited', message: messages.quota });
+  }
+  if (status === 503) {
+    res.setHeader('Retry-After', '60');
+    return res.status(503).json({ ok: false, error: 'model_busy', message: messages.busy });
+  }
+  return res.status(502).json({
+    ok: false,
+    error: 'upstream_error',
+    status,
+    message: messages.failed,
+    detail: r && r.detail ? String(r.detail).slice(0, 120) : undefined,
+  });
 }
 
 /* =========================================================
@@ -145,7 +201,7 @@ const VISION_PROMPT = [
   '1. 사진에서 실제로 보이거나 읽히는 내용만 채우고, 확실하지 않으면 빈 문자열("")로 두세요. 절대 지어내지 마세요.',
   '2. [가장 중요] modelCode: 택에 인쇄된 품번·모델코드·스타일코드를 영문+숫자 그대로 읽으세요. 예: CE6SCW038, 455359-DM1, 1301-0-F. 영문자와 숫자가 섞인 짧은 코드가 품번일 확률이 높고, 다른 모든 정보보다 정확히 읽는 것이 중요합니다.',
   '3. 바코드(JAN, 8·12·13자리 숫자)는 modelCode가 아니라 barcode에 넣으세요. 둘이 모두 보이면 둘 다 채우고, 서로 섞지 마세요.',
-  '4. brand는 로고·라벨·인쇄된 상표명으로 확인될 때만 적으세요. 택에 브랜드가 없으면 ""로 두세요.',
+  '4. brand는 로고·라벨·인쇄된 상표명으로 확인될 때만 적으세요. 택에 브랜드가 없으면 ""로 두세요. ドン・キホーテ(돈키호테)·ドンキ·DON QUIJOTE·アウトレット·SALE 같은 판매점 이름·가격 스티커 문구는 상품 브랜드가 아니므로 brand에 넣지 마세요.',
   '5. nameJa는 사진에 인쇄된 일본어 상품명(없으면 ""), nameEn은 영문 상품명, nameKo는 한국 쇼핑몰에서 통하는 자연스러운 한국어 이름.',
   '6. 가격은 여러 개가 함께 있을 수 있습니다: 本体(정가), 税込(세금 포함 정가), 그리고 그 위에 붙은 할인 스티커(돈키호테·アウトレット·SALE 등).',
   '   - 할인 스티커가 붙어 있으면: priceJpy에는 스티커의 税込 최종 판매가를 넣고, priceOriginalJpy에는 원래 税込 정가를 넣으세요.',
@@ -284,25 +340,27 @@ async function handleVision(req, res, body) {
   }
 
   try {
-    const apiRes = await callGemini(apiKey, [
+    const r = await generateWithFallback(apiKey, [
       { inline_data: { mime_type: img.mime, data: img.data } },
       { text: VISION_PROMPT },
-    ], { timeoutMs: VISION_TIMEOUT_MS, temperature: 0.1, maxOutputTokens: 480 });
+    ], {
+      models: [GEMINI_MODEL].concat(GEMINI_FALLBACK_MODELS),
+      timeoutMs: VISION_TIMEOUT_MS,
+      deadlineAt: Date.now() + VISION_DEADLINE_MS,
+      temperature: 0.1,
+      maxOutputTokens: 480,
+    });
 
-    if (!apiRes.ok) {
-      const errText = await apiRes.text().catch(() => '');
-      return res.status(apiRes.status === 429 ? 429 : 502).json({
-        ok: false,
-        error: 'upstream_error',
-        status: apiRes.status,
-        message: apiRes.status === 429
-          ? 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.'
-          : '사진을 인식하지 못했어요.',
-        detail: errText.slice(0, 120),
+    if (!r || !r.ok) {
+      return upstreamFailure(res, r, {
+        timeout: '사진 인식 시간이 초과됐어요. 다시 시도해 주세요.',
+        quota: 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.',
+        busy: 'AI가 잠시 붐비고 있어요. 1분 뒤 다시 시도해 주세요.',
+        failed: '사진을 인식하지 못했어요.',
       });
     }
 
-    const data = await apiRes.json();
+    const data = r.data;
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const parsed = parseAiJson(rawText);
     if (!parsed || typeof parsed !== 'object') {
@@ -336,7 +394,6 @@ async function handleVision(req, res, body) {
     });
   }
 }
-
 /* =========================================================
    텍스트 요약 (기본)
    ========================================================= */
@@ -409,26 +466,24 @@ async function handleSummary(req, res, body) {
   ].join('\n');
 
   try {
-    const apiRes = await callGemini(apiKey, [{ text: prompt }], {
+    const r = await generateWithFallback(apiKey, [{ text: prompt }], {
+      models: [GEMINI_MODEL].concat(GEMINI_FALLBACK_MODELS),
       timeoutMs: TEXT_TIMEOUT_MS,
+      deadlineAt: Date.now() + TEXT_DEADLINE_MS,
       temperature: 0.25,
       maxOutputTokens: 320,
     });
 
-    if (!apiRes.ok) {
-      const errText = await apiRes.text().catch(() => '');
-      return res.status(apiRes.status === 429 ? 429 : 502).json({
-        ok: false,
-        error: 'upstream_error',
-        status: apiRes.status,
-        message: apiRes.status === 429
-          ? 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.'
-          : 'AI 요약을 불러오지 못했어요.',
-        detail: errText.slice(0, 120),
+    if (!r || !r.ok) {
+      return upstreamFailure(res, r, {
+        timeout: 'AI 요약 응답 시간이 초과됐어요.',
+        quota: 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.',
+        busy: 'AI가 잠시 붐비고 있어요. 1분 뒤 다시 시도해 주세요.',
+        failed: 'AI 요약을 불러오지 못했어요.',
       });
     }
 
-    const data = await apiRes.json();
+    const data = r.data;
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
     const parsed = parseAiJson(rawText);
 
@@ -446,7 +501,7 @@ async function handleSummary(req, res, body) {
         ? parsed.features.map((f) => String(f || '').trim().slice(0, 90)).filter(Boolean).slice(0, 3)
         : [],
       tip: String(parsed.tip || '').trim().slice(0, 100),
-      model: GEMINI_MODEL,
+      model: r.model || GEMINI_MODEL,
     };
 
     setCached(cacheKey, summary);
@@ -480,5 +535,5 @@ module.exports = async function handler(req, res) {
   return handleSummary(req, res, body);
 };
 
-// 사진 인식은 이미지 업로드·추론 시간이 필요해 기본 10초보다 여유를 둔다
-module.exports.config = { maxDuration: 30 };
+// 사진 인식은 이미지 업로드·추론·대체 모델 재시도 시간이 필요해 기본 10초보다 여유를 둔다
+module.exports.config = { maxDuration: 45 };
