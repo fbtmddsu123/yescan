@@ -826,6 +826,15 @@ async function handleWebSearch(req, res, body) {
 /* =========================================================
    텍스트 요약 (기본)
    ========================================================= */
+function koreanSearchKeyword(raw) {
+  const s = String(raw == null ? '' : raw)
+    .replace(/[^0-9A-Za-z\uAC00-\uD7A3\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  return /[\uAC00-\uD7A3]/.test(s) ? s : '';
+}
+
 function parseParams(req, body) {
   const src = req.method === 'POST' ? body : (req.query || {});
   return {
@@ -895,7 +904,7 @@ async function handleSummary(req, res, body) {
     lines,
     '',
     '반드시 아래 JSON 스키마로만 응답하세요:',
-    '{"headline":"무슨 상품인지 1줄 요약(35자 이내)","features":["핵심 특징 1(40자 이내)","핵심 특징 2(40자 이내)"],"tip":"일본 구매·보관·면세·활용 팁 1줄(45자 이내)"}',
+    '{"headline":"무슨 상품인지 1줄 요약(35자 이내)","features":["핵심 특징 1(40자 이내)","핵심 특징 2(40자 이내)"],"tip":"일본 구매·보관·면세·활용 팁 1줄(45자 이내)","searchKo":"한국 쇼핑몰·블로그에서 통할 한국어 검색어(브랜드+상품명 2~4단어, 가격·후기 같은 말 제외)"}',
   ].join('\n');
 
   try {
@@ -904,7 +913,7 @@ async function handleSummary(req, res, body) {
       timeoutMs: TEXT_TIMEOUT_MS,
       deadlineAt: Date.now() + TEXT_DEADLINE_MS,
       temperature: 0.25,
-      maxOutputTokens: 320,
+      maxOutputTokens: 360,
     });
 
     if (!r || !r.ok) {
@@ -937,6 +946,7 @@ async function handleSummary(req, res, body) {
         ? parsed.features.map((f) => String(f || '').trim().slice(0, 90)).filter(Boolean).slice(0, 3)
         : [],
       tip: String(parsed.tip || '').trim().slice(0, 100),
+      searchKo: koreanSearchKeyword(parsed.searchKo),
       model: r.model || GEMINI_MODEL,
     };
 

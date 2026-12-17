@@ -1355,6 +1355,12 @@
       current.aiError = '';
       writeAiCache(key, data.summary);
       renderAiSummary();
+      // AI가 더 나은 한국어 검색어를 줬으면 웹·블로그 검색을 그 검색어로 다시 한다
+      const usedQuery = current.websearch && current.websearch.query;
+      const smart = preferredWebsearchQuery(current);
+      if (smart && hasHangulText(smart) && (!usedQuery || usedQuery !== smart)) {
+        loadWebsearchForCurrent({ force: true });
+      }
     } catch (_) {
       if (seq !== aiReqSeq || !current || current.barcode !== targetBarcode) return;
       current.aiLoading = false;
@@ -1377,6 +1383,32 @@
     const kw = sanitizeStr(item.searchKeyword || '', 100);
     if (kw) return kw;
     return sanitizeStr([item.brand, item.name || item.jpName].filter(Boolean).join(' '), 100);
+  }
+
+  // 영문·일문 상품명은 네이버에서 한국 문서를 잘 못 찾는다 — AI 요약이 준 한국어 검색어를 우선 쓴다
+  function preferredWebsearchQuery(item) {
+    if (!item) return '';
+    const ko = sanitizeStr(item.aiSummary && item.aiSummary.searchKo, 40);
+    if (ko && /[\uAC00-\uD7A3]/.test(ko)) return ko;
+    return websearchQueryFor(item);
+  }
+
+  function hasHangulText(s) {
+    return /[\uAC00-\uD7A3]/.test(String(s || ''));
+  }
+
+  // AI 요약이 아직 안 왔을 때만 잠깐 기다린다 (최대 maxMs)
+  function waitForAiSummary(maxMs) {
+    return new Promise((resolve) => {
+      const started = Date.now();
+      const tick = () => {
+        if (!current) return resolve();
+        if (current.aiSummary || current.aiError || !current.aiLoading) return resolve();
+        if (Date.now() - started > maxMs) return resolve();
+        setTimeout(tick, 250);
+      };
+      tick();
+    });
   }
 
   function webCacheKey(query) {
@@ -1439,16 +1471,17 @@
       return;
     }
     const title = sanitizeStr(current.name || current.jpName || '', 120);
-    const query = websearchQueryFor(current);
+    const query = preferredWebsearchQuery(current);
     if (!title || !query) {
       card.classList.add('hidden');
       return;
     }
     card.classList.remove('hidden');
 
-    if (els.websearchQueryLine) els.websearchQueryLine.textContent = '검색어 · ' + query;
-
     const state = current.websearch || null;
+    if (els.websearchQueryLine) {
+      els.websearchQueryLine.textContent = '검색어 · ' + ((state && state.query) || query);
+    }
 
     if (current.websearchLoading) {
       els.websearchLoading.classList.remove('hidden');
@@ -1539,9 +1572,15 @@
     card.classList.add('hidden');
   }
 
-  async function loadWebsearchForCurrent({ force = false } = {}) {
+  async function loadWebsearchForCurrent({ force = false, query: explicitQuery = '' } = {}) {
     if (!current || current.loading) return;
-    const query = websearchQueryFor(current);
+
+    // 영문·일문 검색어뿐이고 AI 요약이 아직 오는 중이면, 한국어 검색어를 받아서 찾는다
+    if (!explicitQuery && !hasHangulText(websearchQueryFor(current)) && !current.websearch) {
+      await waitForAiSummary(6000);
+      if (!current) return;
+    }
+    const query = sanitizeStr(explicitQuery, 100) || preferredWebsearchQuery(current);
     if (!query) return;
     const key = webCacheKey(query);
 
@@ -1581,7 +1620,7 @@
 
       current.websearchLoading = false;
       current.websearchTried = true;
-      if (websearchQueryFor(current) !== targetQuery) {
+      if (preferredWebsearchQuery(current) !== targetQuery && websearchQueryFor(current) !== targetQuery) {
         // 불러오는 사이에 검색어가 바뀜 — 이 응답은 버리고 안내만 다시 그린다
         renderWebsearch();
         return;
@@ -3041,7 +3080,7 @@
       renderSharePreview();
       toast('상품명을 적용했어요');
       loadAiSummaryForCurrent();
-      loadWebsearchForCurrent({ force: true });
+      loadWebsearchForCurrent({ force: true, query: name });
     });
 
     if (els.btnAiRetry) {
@@ -3067,15 +3106,16 @@
       current.searchKeyword = buildDefaultKeyword();
       renderCompare();
       schedulePersist();
-      loadWebsearchForCurrent({ force: true });
+      loadWebsearchForCurrent({ force: true, query: current.searchKeyword });
     });
     // 검색어를 고치고 Enter를 누르면 그 검색어로 한국 웹·블로그를 다시 찾는다
     els.searchKeyword.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       e.preventDefault();
       if (!current) return;
-      current.searchKeyword = sanitizeStr(els.searchKeyword.value, 100);
-      loadWebsearchForCurrent({ force: true });
+      const typed = sanitizeStr(els.searchKeyword.value, 100);
+      current.searchKeyword = typed;
+      loadWebsearchForCurrent({ force: true, query: typed });
     });
 
     // Yahoo
