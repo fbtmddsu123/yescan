@@ -1566,7 +1566,13 @@
     renderWebsearch();
 
     try {
-      const qs = new URLSearchParams({ mode: 'websearch', query });
+      const qs = new URLSearchParams({
+        mode: 'websearch',
+        query,
+        // 결과가 적을 때 서버가 상품명만으로 한 번 더 찾아볼 수 있게 함께 보낸다
+        name: sanitizeStr(current.name || current.jpName || '', 100),
+        brand: sanitizeStr(current.brand || '', 60),
+      });
       const res = await fetch('/api/summary?' + qs.toString(), {
         headers: { Accept: 'application/json' },
       });

@@ -658,8 +658,11 @@ function mapSearchItem(it, source) {
 }
 
 // 검색어와 무관한 문서·인코딩 깨짐·중복 링크를 걷어내고 관련도 순으로 추린다
+const SHOPPING_HINTS = ['가격', '최저가', '판매가', '판매', '할인', '직구', '구매', '무료배송', '세일', '사은품'];
+
 function pickSearchResults(candidates, tokens) {
   const seen = new Set();
+  const seenTitle = new Set();
   const scored = [];
   for (const item of candidates) {
     if (!item) continue;
@@ -677,7 +680,22 @@ function pickSearchResults(candidates, tokens) {
     // 토큰이 2개 이상이면 2개 이상 맞아야, 1개면 1개 이상 맞아야 관련 있는 문서로 본다
     const need = tokens.length >= 2 ? 2 : tokens.length;
     if (tokens.length && score < need) continue;
-    scored.push({ ...item, score, korean: hasHangul(item.title + ' ' + item.description) || /\.kr(\/|$)/i.test(item.link) });
+    // 여러 단어 검색어일 때 제목에 아무 단어도 없는 문서는 다른 상품을 나열한 글일 가능성이 높다
+    if (tokens.length >= 2 && relevanceScore(tokens, item.title, '') === 0) continue;
+
+    // 같은 기사가 여러 사이트에 올라간 경우 한 번만
+    const titleKey = item.title.toLowerCase().replace(/[^0-9a-z\uAC00-\uD7A3]+/g, '').slice(0, 40);
+    if (titleKey && seenTitle.has(titleKey)) continue;
+    if (titleKey) seenTitle.add(titleKey);
+
+    const hay = (item.title + ' ' + item.description).toLowerCase();
+    const shopping = SHOPPING_HINTS.some((h) => hay.includes(h)) ? 1 : 0;
+    scored.push({
+      ...item,
+      score,
+      shopping,
+      korean: hasHangul(item.title + ' ' + item.description) || /\.kr(\/|$)/i.test(item.link),
+    });
   }
 
   // 한국어 문서가 충분하면 해외 사이트 문서는 뒤로 밀어낸다
@@ -688,7 +706,7 @@ function pickSearchResults(candidates, tokens) {
 
   return ordered
     .slice()
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => (b.score + b.shopping * 0.5) - (a.score + a.shopping * 0.5))
     .slice(0, SEARCH_RESULT_MAX);
 }
 
@@ -739,8 +757,9 @@ async function handleWebSearch(req, res, body) {
     return dailyLimitResponse(res);
   }
 
-  // 웹문서는 구매·가격 문맥을 더해 찾고, 블로그는 상품명 그대로 찾는다
-  const webQuery = /가격/.test(query) ? query : (query + ' 가격').slice(0, 100);
+  // 다단어라도 영문 검색어는 한국어 문서를 끌어오는 "가격"을 붙이고, 이미 한국어면 그대로 찾는다
+  const addContext = !hasHangul(query) || searchTokens(query).length < 2;
+  const webQuery = (addContext && !/가격\s*$/.test(query)) ? (query + ' 가격').slice(0, 100) : query;
   const blogQuery = query;
   const settled = await Promise.all([
     fetchNaverSearch('webkr', webQuery),
@@ -767,10 +786,34 @@ async function handleWebSearch(req, res, body) {
   const tokens = searchTokens(query);
   const webItems = (webRes.ok ? webRes.items : []).map((it) => mapSearchItem(it, 'web')).filter(Boolean);
   const blogItems = (blogRes.ok ? blogRes.items : []).map((it) => mapSearchItem(it, 'blog')).filter(Boolean);
-  const results = pickSearchResults(webItems.concat(blogItems), tokens);
+  let results = pickSearchResults(webItems.concat(blogItems), tokens);
+
+  // 결과가 너무 적으면 브랜드명을 뺀 상품명만으로 한 번 더 찾아 본다 (하루 한도 안에서만)
+  if (results.length < 4 && dailyRemaining('naver') > 0) {
+    const nameOnly = normalizeSearchQuery(params.name || params.jpName || '');
+    if (nameOnly && nameOnly.toLowerCase() !== query.toLowerCase()) {
+      const needContext = !hasHangul(nameOnly) || searchTokens(nameOnly).length < 2;
+      const fbQuery = (needContext && !/가격\s*$/.test(nameOnly))
+        ? (nameOnly + ' 가격').slice(0, 100)
+        : nameOnly;
+      const fb = await fetchNaverSearch('webkr', fbQuery);
+      if (fb.ok) {
+        const fbItems = fb.items.map((it) => mapSearchItem(it, 'web')).filter(Boolean);
+        const merged = pickSearchResults(webItems.concat(blogItems).concat(fbItems), tokens);
+        if (merged.length > results.length) results = merged;
+      }
+    }
+  }
 
   const payload = {
-    results,
+    results: results.map((r) => ({
+      title: r.title,
+      link: r.link,
+      description: r.description,
+      source: r.source,
+      ...(r.blogger ? { blogger: r.blogger } : {}),
+      ...(r.date ? { date: r.date } : {}),
+    })),
     counts: { web: webItems.length, blog: blogItems.length },
   };
   if (results.length) setSearchCached(cacheKey, payload);
