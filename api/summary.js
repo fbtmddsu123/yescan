@@ -542,7 +542,9 @@ function cleanSearchText(raw, maxLen) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!s) return '';
+  // 깨진 문자·깨진 엔티티(예: 연속된 "=EC=BD=94")·모지바케는 버린다
   if (/\uFFFD|Ã|â€|ï¿½/.test(s)) return '';
+  if ((s.match(/=[0-9A-F]{2}/g) || []).length >= 3) return '';
   return s.slice(0, maxLen);
 }
 
