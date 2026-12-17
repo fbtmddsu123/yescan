@@ -1685,3 +1685,87 @@ html:not([data-mode="admin"]) #partnerCard {
   background: linear-gradient(180deg, var(--coral-soft), var(--surface) 62%);
 }
 .kream-card .input-row { margin-top: 10px; }
+
+/* =========================================================
+   v1.0.9 — 🔎 네이버 웹·블로그 검색 결과 카드
+   ========================================================= */
+.websearch-card {
+  border-color: rgba(3, 199, 90, 0.32);
+  background: linear-gradient(180deg, rgba(3, 199, 90, 0.10), var(--surface) 58%);
+}
+.badge-naver {
+  background: rgba(3, 199, 90, 0.16);
+  color: #7ff0b0;
+  border-color: rgba(3, 199, 90, 0.35);
+  white-space: nowrap;
+}
+:root[data-theme="light"] .badge-naver {
+  color: #057a3c;
+  background: rgba(3, 199, 90, 0.12);
+}
+.websearch-query {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.websearch-list {
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+.websearch-list.hidden { display: none; }
+.websearch-item {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+.websearch-link {
+  display: block;
+  text-decoration: none;
+  color: var(--text);
+  min-width: 0;
+}
+.websearch-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.4;
+  color: var(--text);
+}
+.websearch-meta {
+  display: block;
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #23b36a;
+}
+:root[data-theme="light"] .websearch-meta { color: #0a8a45; }
+.websearch-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.websearch-link:active .websearch-title { color: var(--blue); }
+.websearch-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.websearch-foot.hidden { display: none; }
+.websearch-foot .hint { margin: 0; }

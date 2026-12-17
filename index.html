@@ -285,6 +285,29 @@
             <p id="kreamHint" class="hint"></p>
           </div>
 
+          <!-- 🔎 한국 웹·블로그 검색 결과 (네이버 API HUB) -->
+          <div id="websearchCard" class="card websearch-card hidden" aria-live="polite">
+            <div class="card-head">
+              <h3 class="card-title">🔎 한국 웹·블로그 검색 결과</h3>
+              <span id="websearchBadge" class="badge badge-naver">네이버</span>
+            </div>
+            <p id="websearchQueryLine" class="hint websearch-query"></p>
+            <div id="websearchLoading" class="ai-loading hidden">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>네이버에서 한국 상품·후기를 찾고 있어요…</span>
+            </div>
+            <ul id="websearchList" class="websearch-list"></ul>
+            <p id="websearchEmpty" class="hint hidden">관련 한국 웹·블로그 문서를 찾지 못했어요. 검색어를 바꿔 다시 찾아보세요.</p>
+            <div id="websearchError" class="ai-error hidden">
+              <p id="websearchErrorText" class="hint"></p>
+              <button id="btnWebsearchRetry" class="btn btn-ghost btn-sm" type="button">다시 찾기</button>
+            </div>
+            <div id="websearchFoot" class="websearch-foot hidden">
+              <span class="hint">네이버 웹문서·블로그에서 찾은 결과예요.</span>
+              <button id="btnWebsearchAgain" class="btn btn-ghost btn-sm" type="button">다시 찾기</button>
+            </div>
+          </div>
+
           <!-- 한국 가격 비교 -->
           <div class="card">
             <div class="card-head">
@@ -603,7 +626,7 @@
             <button id="btnResetSettings" class="btn btn-ghost" type="button">설정 초기화</button>
             <button id="btnClearSaved2" class="btn btn-ghost danger" type="button">보관함 비우기</button>
           </div>
-          <p class="hint app-version">옌스캔 v1.0.8 · 모바일 PWA</p>
+          <p class="hint app-version">옌스캔 v1.0.9 · 모바일 PWA</p>
         </div>
       </section>
     </main>

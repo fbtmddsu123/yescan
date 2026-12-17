@@ -4,7 +4,11 @@
        → 상품 정보 AI 요약
    - POST      /api/summary  { mode: 'vision', image: 'data:image/jpeg;base64,...' }
        → 옷·신발·잡화 가격택/라벨/실물 사진에서 브랜드·상품명·품번·엔화 가격·KREAM 검색어 추출
+   - GET/POST  /api/summary?mode=websearch&query=...
+       → NAVER API HUB 웹문서(webkr)·블로그(blog) 검색으로 한국 관련 상품·후기 5건
    - 무료 티어 보호: Edge CDN 캐시(24h) + 인메모리 캐시(300건) + IP별 분당 요청 제한
+   - 과다 사용 자동 차단(v1.0.9): 일일 글로벌 하드캡(네이버 3,000 · Gemini 1,500)
+     + 검색 IP 레이트 리밋(분당 10 · 시간당 60) + 검색 인메모리 캐시(500건 · 6시간)
    ========================================================= */
 
 const GEMINI_MODEL = 'gemini-flash-lite-latest';
@@ -23,9 +27,73 @@ const TEXT_TIMEOUT_MS = 8000;
 const TEXT_DEADLINE_MS = 20000;
 const VISION_CATEGORIES = ['의류', '신발', '가방', '패션잡화', '화장품', '식품', '생활잡화', '기타'];
 
+/* ---------- NAVER API HUB (검색) ---------- */
+const NAVER_BASE = 'https://naverapihub.apigw.ntruss.com';
+const NAVER_TIMEOUT_MS = 7000;
+const SEARCH_CACHE_TTL_MS = 6 * 60 * 60 * 1000;  // 6시간
+const SEARCH_CACHE_MAX = 500;
+const SEARCH_RATE_MIN_MAX = 10;                  // IP당 분당 검색 횟수
+const SEARCH_RATE_HOUR_MAX = 60;                 // IP당 시간당 검색 횟수
+const SEARCH_DISPLAY = 5;                        // 엔드포인트당 가져올 결과 수
+const SEARCH_RESULT_MAX = 5;                     // 화면에 돌려줄 결과 수
+
+/* ---------- 과다 사용 자동 차단 (일일 글로벌 하드캡) ---------- */
+// 서버리스 인메모리 카운터 — 한국 시간 자정에 리셋된다.
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+// 운영 중 필요하면 Vercel 환경변수(NAVER_DAILY_CAP · GEMINI_DAILY_CAP)로 조정할 수 있다
+function capFromEnv(name, fallback) {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+const DAILY_CAP = {
+  naver: capFromEnv('NAVER_DAILY_CAP', 3000),   // 네이버 무료 25,000회의 12% 선에서 조기 차단
+  gemini: capFromEnv('GEMINI_DAILY_CAP', 1500),
+};
+const DAILY_LIMIT_MESSAGE = '오늘 검색 한도를 채워 자동 보호 모드로 전환했어요';
+const dailyUsage = { day: '', naver: 0, gemini: 0 };
+
 // Warm serverless instance용 인메모리 캐시 및 레이트 리밋
 const summaryCache = new Map();
+const searchCache = new Map();
 const rateBuckets = new Map();
+
+function todayKst() {
+  return new Date(Date.now() + KST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function dailyResetIfNeeded() {
+  const today = todayKst();
+  if (dailyUsage.day !== today) {
+    dailyUsage.day = today;
+    dailyUsage.naver = 0;
+    dailyUsage.gemini = 0;
+  }
+}
+
+function dailyRemaining(kind) {
+  dailyResetIfNeeded();
+  const cap = kind === 'naver' ? DAILY_CAP.naver : DAILY_CAP.gemini;
+  return Math.max(0, cap - dailyUsage[kind]);
+}
+
+function dailyCount(kind, n = 1) {
+  dailyResetIfNeeded();
+  dailyUsage[kind] += n;
+  return dailyUsage[kind];
+}
+
+// 한도 초과 시 429 + 안내 문구 (외부 API 호출은 하지 않는다)
+function dailyLimitResponse(res, messages) {
+  dailyResetIfNeeded();
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Retry-After', '3600');
+  return res.status(429).json({
+    ok: false,
+    error: 'daily_limit_reached',
+    message: (messages && messages.limit) || DAILY_LIMIT_MESSAGE,
+    dailyCap: dailyUsage.day,
+  });
+}
 
 function cleanText(val, maxLen) {
   if (typeof val !== 'string') return '';
@@ -74,6 +142,25 @@ function isRateLimited(ip, scope, max) {
   return false;
 }
 
+// 창(window) 기반 레이트 리밋 — scope|ip 키로 분/시간 버킷을 따로 센다
+function hitRateLimit(scope, ip, windowMs, max) {
+  const now = Date.now();
+  if (rateBuckets.size > 1200) {
+    for (const [k, v] of rateBuckets.entries()) {
+      if (now - v.start > 60 * 60 * 1000) rateBuckets.delete(k);
+    }
+  }
+  const key = scope + '|' + ip;
+  const bucket = rateBuckets.get(key);
+  if (!bucket || now - bucket.start > windowMs) {
+    rateBuckets.set(key, { start: now, count: 1 });
+    return false;
+  }
+  if (bucket.count >= max) return true;
+  bucket.count += 1;
+  return false;
+}
+
 function getCached(cacheKey) {
   const entry = summaryCache.get(cacheKey);
   if (!entry) return null;
@@ -90,6 +177,24 @@ function setCached(cacheKey, data) {
     if (firstKey) summaryCache.delete(firstKey);
   }
   summaryCache.set(cacheKey, { at: Date.now(), data });
+}
+
+function getSearchCached(cacheKey) {
+  const entry = searchCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.at > SEARCH_CACHE_TTL_MS) {
+    searchCache.delete(cacheKey);
+    return null;
+  }
+  return entry.data;
+}
+
+function setSearchCached(cacheKey, data) {
+  if (searchCache.size >= SEARCH_CACHE_MAX) {
+    const firstKey = searchCache.keys().next().value;
+    if (firstKey) searchCache.delete(firstKey);
+  }
+  searchCache.set(cacheKey, { at: Date.now(), data });
 }
 
 // 이미지 base64의 짧은 해시 (같은 사진 재전송 시 캐시 재사용)
@@ -152,6 +257,11 @@ async function generateWithFallback(apiKey, parts, opts) {
   for (const model of models) {
     const remaining = opts.deadlineAt - Date.now();
     if (remaining < 2000) break;
+    // 일일 Gemini 하드캡 — 남은 호출이 없으면 외부 요청을 보내지 않는다
+    if (dailyRemaining('gemini') <= 0) {
+      return { ok: false, model: models[0], status: 429, localLimit: true, detail: 'daily_cap' };
+    }
+    dailyCount('gemini');
     const attempt = await callGeminiModel(apiKey, model, parts, {
       ...opts,
       timeoutMs: Math.min(opts.timeoutMs, remaining),
@@ -339,6 +449,10 @@ async function handleVision(req, res, body) {
     });
   }
 
+  if (dailyRemaining('gemini') <= 0) {
+    return dailyLimitResponse(res, { limit: '오늘 AI 사진 인식 한도를 채워 자동 보호 모드로 전환했어요' });
+  }
+
   try {
     const r = await generateWithFallback(apiKey, [
       { inline_data: { mime_type: img.mime, data: img.data } },
@@ -352,6 +466,9 @@ async function handleVision(req, res, body) {
     });
 
     if (!r || !r.ok) {
+      if (r && r.localLimit) {
+        return dailyLimitResponse(res, { limit: '오늘 AI 사진 인식 한도를 채워 자동 보호 모드로 전환했어요' });
+      }
       return upstreamFailure(res, r, {
         timeout: '사진 인식 시간이 초과됐어요. 다시 시도해 주세요.',
         quota: 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.',
@@ -394,6 +511,275 @@ async function handleVision(req, res, body) {
     });
   }
 }
+/* =========================================================
+   웹·블로그 검색 (mode: 'websearch') — NAVER API HUB
+   - 엔드포인트: /search/v1/webkr, /search/v1/blog
+   - 헤더: X-NCP-APIGW-API-KEY-ID / X-NCP-APIGW-API-KEY (openapi.naver.com 아님)
+   ========================================================= */
+const SEARCH_STOPWORDS = new Set([
+  '가격', '시세', '최저가', '후기', '리뷰', '추천', '일본', '한국', '상품', '구매',
+  '판매', '정품', '직구', '과자', '할인', '쿠팡', '네이버', '정보', '종류', '사는', '어디',
+]);
+
+const HTML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+function decodeEntities(s) {
+  return String(s == null ? '' : s).replace(/&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/g, (m, g) => {
+    const key = String(g).toLowerCase();
+    if (key.charAt(0) === '#') {
+      const code = key.charAt(1) === 'x' ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+    }
+    return Object.prototype.hasOwnProperty.call(HTML_ENTITIES, key) ? HTML_ENTITIES[key] : m;
+  });
+}
+
+// <b> 강조 태그·엔티티·제어문자를 걷어내고, 인코딩이 깨진 문서는 버린다
+function cleanSearchText(raw, maxLen) {
+  const s = decodeEntities(String(raw == null ? '' : raw))
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[\u0000-\u001f\u007f\u00a0]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return '';
+  if (/\uFFFD|Ã|â€|ï¿½/.test(s)) return '';
+  return s.slice(0, maxLen);
+}
+
+function hasHangul(s) {
+  return /[\uAC00-\uD7A3]/.test(String(s || ''));
+}
+
+function searchTokens(query) {
+  const raw = String(query || '').toLowerCase().split(/[^0-9a-z\uAC00-\uD7A3\u3040-\u30FF\u4E00-\u9FFF]+/i);
+  const out = [];
+  for (const t of raw) {
+    const tok = t.trim();
+    if (tok.length < 2) continue;              // 한 글자 토큰은 우연 매칭이 많다
+    if (SEARCH_STOPWORDS.has(tok)) continue;   // "가격" 같은 부가어는 판별에서 제외
+    if (!out.includes(tok)) out.push(tok);
+  }
+  return out.slice(0, 6);
+}
+
+function relevanceScore(tokens, title, desc) {
+  if (!tokens.length) return 0;
+  const hay = (title + ' ' + desc).toLowerCase();
+  let score = 0;
+  for (const t of tokens) if (hay.includes(t)) score += 1;
+  return score;
+}
+
+function safeSearchLink(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s || s.length > 500) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.href;
+  } catch (_) {
+    return '';
+  }
+}
+
+function normalizeSearchQuery(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+}
+
+function buildSearchQuery(body) {
+  const explicit = normalizeSearchQuery(body.query);
+  if (explicit) return explicit;
+  const name = normalizeSearchQuery(body.name || body.jpName);
+  const brand = normalizeSearchQuery(body.brand);
+  const modelCode = normalizeSearchQuery(body.modelCode);
+  const parts = [];
+  if (brand && !name.toLowerCase().includes(brand.toLowerCase())) parts.push(brand);
+  if (name) parts.push(name);
+  if (!parts.length && modelCode) parts.push(modelCode);
+  return parts.join(' ').slice(0, 100);
+}
+
+async function fetchNaverSearch(endpoint, query) {
+  const clientId = process.env.NAVER_CLIENT_ID;
+  const clientSecret = process.env.NAVER_CLIENT_SECRET;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), NAVER_TIMEOUT_MS);
+  const url = `${NAVER_BASE}/search/v1/${endpoint}?query=${encodeURIComponent(query)}&display=${SEARCH_DISPLAY}&format=json`;
+  dailyCount('naver');
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      signal: ctrl.signal,
+      headers: {
+        'X-NCP-APIGW-API-KEY-ID': clientId,
+        'X-NCP-APIGW-API-KEY': clientSecret,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      return { ok: false, endpoint, status: res.status, detail: String(detail).slice(0, 120) };
+    }
+    const data = await res.json().catch(() => null);
+    const items = (data && Array.isArray(data.items)) ? data.items : [];
+    return { ok: true, endpoint, status: 200, items };
+  } catch (err) {
+    return {
+      ok: false,
+      endpoint,
+      status: 0,
+      abort: !!(err && err.name === 'AbortError'),
+      detail: String((err && err.message) || '').slice(0, 120),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 네이버 검색 결과 한 건 → 화면에 그대로 쓸 수 있는 형태로 정제
+function mapSearchItem(it, source) {
+  if (!it || typeof it !== 'object') return null;
+  const title = cleanSearchText(it.title, 120);
+  const desc = cleanSearchText(it.description, 180);
+  const link = safeSearchLink(it.link);
+  if (!title || !link) return null;
+  const item = { title, link, description: desc, source };
+  if (source === 'blog') {
+    const blogger = cleanSearchText(it.bloggername, 30);
+    if (blogger) item.blogger = blogger;
+    const post = String(it.postdate == null ? '' : it.postdate).replace(/\D/g, '').slice(0, 8);
+    if (post.length === 8) item.date = `${post.slice(0, 4)}-${post.slice(4, 6)}-${post.slice(6, 8)}`;
+  }
+  return item;
+}
+
+// 검색어와 무관한 문서·인코딩 깨짐·중복 링크를 걷어내고 관련도 순으로 추린다
+function pickSearchResults(candidates, tokens) {
+  const seen = new Set();
+  const scored = [];
+  for (const item of candidates) {
+    if (!item) continue;
+    let key = '';
+    try {
+      const u = new URL(item.link);
+      key = (u.host + u.pathname).replace(/\/$/, '').toLowerCase();
+    } catch (_) {
+      key = item.link.toLowerCase();
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const score = relevanceScore(tokens, item.title, item.description);
+    // 토큰이 2개 이상이면 2개 이상 맞아야, 1개면 1개 이상 맞아야 관련 있는 문서로 본다
+    const need = tokens.length >= 2 ? 2 : tokens.length;
+    if (tokens.length && score < need) continue;
+    scored.push({ ...item, score, korean: hasHangul(item.title + ' ' + item.description) || /\.kr(\/|$)/i.test(item.link) });
+  }
+
+  // 한국어 문서가 충분하면 해외 사이트 문서는 뒤로 밀어낸다
+  const korean = scored.filter((i) => i.korean);
+  const ordered = korean.length >= 2
+    ? korean
+    : scored.slice().sort((a, b) => Number(b.korean) - Number(a.korean));
+
+  return ordered
+    .slice()
+    .sort((a, b) => b.score - a.score)
+    .slice(0, SEARCH_RESULT_MAX);
+}
+
+async function handleWebSearch(req, res, body) {
+  // GET은 쿼리스트링, POST는 바디 — 둘 다 받는다
+  const params = { ...(req.query || {}), ...(body && typeof body === 'object' ? body : {}) };
+  const query = buildSearchQuery(params);
+  if (query.replace(/\s/g, '').length < 2) {
+    return res.status(400).json({
+      ok: false,
+      error: 'missing_query',
+      message: '검색어가 확인된 뒤에 한국 웹·블로그 검색을 할 수 있어요.',
+    });
+  }
+
+  res.setHeader('Cache-Control', 'no-store');
+  const cacheKey = 'ws1|' + query.toLowerCase();
+  const cached = getSearchCached(cacheKey);
+  if (cached) {
+    res.setHeader('Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
+    res.setHeader('X-YenScan-Cache', 'HIT');
+    return res.status(200).json({ ok: true, cached: true, query, ...cached });
+  }
+
+  const ip = getClientIp(req);
+  if (hitRateLimit('search_min', ip, 60 * 1000, SEARCH_RATE_MIN_MAX) ||
+      hitRateLimit('search_hour', ip, 60 * 60 * 1000, SEARCH_RATE_HOUR_MAX)) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({
+      ok: false,
+      error: 'rate_limited',
+      message: '검색 요청이 잠시 몰렸어요. 잠시 뒤 다시 시도해 주세요.',
+    });
+  }
+
+  const clientId = process.env.NAVER_CLIENT_ID;
+  const clientSecret = process.env.NAVER_CLIENT_SECRET;
+  if (!clientId || !clientSecret) {
+    return res.status(503).json({
+      ok: false,
+      error: 'missing_api_key',
+      message: '네이버 검색 설정이 아직 준비되지 않았어요.',
+    });
+  }
+
+  // 일일 하드캡에 걸렸으면 외부 API를 부르지 않고 즉시 보호 모드로
+  if (dailyRemaining('naver') <= 0) {
+    return dailyLimitResponse(res);
+  }
+
+  // 웹문서는 구매·가격 문맥을 더해 찾고, 블로그는 상품명 그대로 찾는다
+  const webQuery = /가격/.test(query) ? query : (query + ' 가격').slice(0, 100);
+  const blogQuery = query;
+  const settled = await Promise.all([
+    fetchNaverSearch('webkr', webQuery),
+    fetchNaverSearch('blog', blogQuery),
+  ]);
+
+  const [webRes, blogRes] = settled;
+  const okResults = settled.filter((r) => r && r.ok);
+  if (!okResults.length) {
+    const first = settled[0] || {};
+    if (first.abort) {
+      return res.status(504).json({ ok: false, error: 'timeout', message: '네이버 검색 응답이 늦어지고 있어요. 잠시 뒤 다시 시도해 주세요.' });
+    }
+    if (first.status === 429) {
+      res.setHeader('Retry-After', '60');
+      return res.status(429).json({ ok: false, error: 'quota', message: '네이버 검색 한도에 잠시 도달했어요. 잠시 뒤 다시 시도해 주세요.' });
+    }
+    if (first.status === 401 || first.status === 403) {
+      return res.status(502).json({ ok: false, error: 'unauthorized', message: '네이버 검색 인증에 실패했어요.' });
+    }
+    return res.status(502).json({ ok: false, error: 'upstream_error', message: '네이버 검색 결과를 불러오지 못했어요.' });
+  }
+
+  const tokens = searchTokens(query);
+  const webItems = (webRes.ok ? webRes.items : []).map((it) => mapSearchItem(it, 'web')).filter(Boolean);
+  const blogItems = (blogRes.ok ? blogRes.items : []).map((it) => mapSearchItem(it, 'blog')).filter(Boolean);
+  const results = pickSearchResults(webItems.concat(blogItems), tokens);
+
+  const payload = {
+    results,
+    counts: { web: webItems.length, blog: blogItems.length },
+  };
+  if (results.length) setSearchCached(cacheKey, payload);
+
+  res.setHeader('Cache-Control', 'public, s-maxage=21600, stale-while-revalidate=86400');
+  res.setHeader('X-YenScan-Cache', 'MISS');
+  return res.status(200).json({ ok: true, cached: false, query, ...payload });
+}
+
 /* =========================================================
    텍스트 요약 (기본)
    ========================================================= */
@@ -447,6 +833,10 @@ async function handleSummary(req, res, body) {
     });
   }
 
+  if (dailyRemaining('gemini') <= 0) {
+    return dailyLimitResponse(res, { limit: '오늘 AI 요약 한도를 채워 자동 보호 모드로 전환했어요' });
+  }
+
   const lines = [
     `상품명: ${displayTitle}`,
     jpName && jpName !== displayTitle ? `일본어명: ${jpName}` : '',
@@ -475,6 +865,9 @@ async function handleSummary(req, res, body) {
     });
 
     if (!r || !r.ok) {
+      if (r && r.localLimit) {
+        return dailyLimitResponse(res, { limit: '오늘 AI 요약 한도를 채워 자동 보호 모드로 전환했어요' });
+      }
       return upstreamFailure(res, r, {
         timeout: 'AI 요약 응답 시간이 초과됐어요.',
         quota: 'AI 무료 호출 한도에 잠시 도달했어요. 잠시 후 다시 시도해 주세요.',
@@ -531,6 +924,9 @@ module.exports = async function handler(req, res) {
 
   if (mode === 'vision') {
     return handleVision(req, res, body);
+  }
+  if (mode === 'websearch') {
+    return handleWebSearch(req, res, body);
   }
   return handleSummary(req, res, body);
 };

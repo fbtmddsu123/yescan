@@ -13,6 +13,8 @@
   - 설정 탭에 **Yahoo! 쇼핑 Client ID**(localStorage)를 입력하면 Yahoo! 쇼핑 v3 API로 일본 판매가·상품명 조회(브라우저 CORS 차단 시 프록시 URL 입력 지원).
 - **환율 & 차익 계산기** — `https://open.er-api.com/v6/latest/JPY` 무료 API로 오늘 JPY→KRW 환율 자동 로드(실패 시 기본값/저장값 폴백, 수동 수정 가능). 엔화 가격 × 면세 10% 토글 → 원화 환산가, 한국 판매가·기타 비용 입력 시 예상 차익·수익률 계산.
 - **한국 가격 비교** — 확인된 상품명/검색어로 쿠팡 · KREAM(크림) · 네이버쇼핑 최저가 검색 버튼.
+- **🔎 한국 웹·블로그 검색 결과 (v1.0.9)** — 바코드 조회나 사진 AI 스캔으로 상품명·품번이 잡히면 `/api/summary?mode=websearch`(Vercel Serverless)가 **NAVER API HUB**(`https://naverapihub.apigw.ntruss.com/search/v1/webkr`·`/blog`, `X-NCP-APIGW-API-KEY-ID`/`X-NCP-APIGW-API-KEY` 헤더)를 조회해 한국 웹문서·블로그 상위 5건(제목·링크·설명·블로그명·작성일)을 비교 탭 카드에 바로 띄웁니다. `<b>` 태그·엔티티·인코딩 깨짐과 검색어와 무관한 문서는 걸러 내고, 검색어를 고치고 Enter를 누르면 그 검색어로 다시 찾습니다.
+  - **과다 사용 자동 차단**: 일일 글로벌 하드캡(네이버 3,000 · Gemini 1,500, 한국 시간 자정 리셋) 초과 시 외부 API 호출 없이 `429 daily_limit_reached`("오늘 검색 한도를 채워 자동 보호 모드로 전환했어요"), IP당 분당 10회·시간당 60회 레이트 리밋, Edge CDN 6시간 + 서버 인메모리 캐시 500건(6시간) + 기기 localStorage 캐시(6시간)로 중복 호출 차단. 한도는 Vercel 환경변수 `NAVER_DAILY_CAP`·`GEMINI_DAILY_CAP`으로 조정할 수 있습니다.
 - **내 주변 일본 매장 찾기** — 비교 탭 아래쪽 카드에서 **돈키호테(ドン・キホーテ) · 드럭스토어·파마시(ドラッグストア マツモトキヨシ) · 면세점(免税店 Duty Free) · 편의점(コンビニ)** 버튼을 누르면 `navigator.geolocation`으로 현재 좌표를 받아 `https://www.google.com/maps/search/{검색어}/@{lat},{lng},15z`를 새 탭에서 엽니다. 위치 권한 거부·실패 시 좌표 없는 Google Maps 검색으로 폴백하고 안내 문구를 띄웁니다. 좌표는 서버로 전송하지 않고 브라우저에서 지도 링크를 만드는 데만 사용합니다.
 - **쿠팡 파트너스 공유 카드** — 상품별 내 쿠팡 파트너스 간편링크(`https://link.coupang.com/...`) · 한국 판매가 · 메모를 붙여 보관함(localStorage)에 저장하고, `?p=...` 파라미터에 카드 데이터를 담은 **공유 링크**를 복사(Web Share API / 클립보드)할 수 있음.
   - 설정 탭에 **파트너스 프록시 API 엔드포인트** 입력칸이 있어, 최종 승인 후 API 키를 숨기는 프록시(`GET {URL}?q={검색어}` → `{"items":[{"title","price","image","link"}]}`)를 연결하면 실제 쿠팡 가격·수익 링크를 바로 불러옴.

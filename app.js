@@ -16,6 +16,7 @@
     current: 'yenscan.current.v1',
     rate: 'yenscan.rate.v1',
     aiSummary: 'yenscan.aiSummary.v1',
+    websearch: 'yenscan.websearch.v1',
   };
   const AI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
   const AI_CACHE_MAX = 80;
@@ -389,6 +390,10 @@
       memo: '',
       yahooItems: [],
       partnerItems: [],
+      websearch: null,        // 🔎 한국 웹·블로그 검색 결과 { query, results, counts, cached }
+      websearchLoading: false,
+      websearchError: '',
+      websearchTried: false,
       loading: false,
       updatedAt: Date.now(),
     };
@@ -1202,6 +1207,7 @@
     if (facts.found) {
       toast('상품 정보를 불러왔어요');
       loadAiSummaryForCurrent();
+      loadWebsearchForCurrent();
     } else if (settings.yahooClientId) {
       searchYahoo();
     }
@@ -1354,6 +1360,246 @@
       current.aiLoading = false;
       current.aiError = '네트워크 문제로 AI 요약을 불러오지 못했어요.';
       renderAiSummary();
+    }
+  }
+
+  /* =========================================================
+     🔎 한국 웹·블로그 검색 (NAVER API HUB + 6시간 localStorage 캐시)
+     - 상품명이 잡히면 자동으로 /api/summary?mode=websearch 를 불러 카드에 바로 띄운다
+     - 서버가 일일 하드캡·레이트 리밋으로 보호하므로, 429면 안내만 보여 준다
+     ========================================================= */
+  const WEB_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+  const WEB_CACHE_MAX = 40;
+  let webReqSeq = 0;
+
+  function websearchQueryFor(item) {
+    if (!item) return '';
+    const kw = sanitizeStr(item.searchKeyword || '', 100);
+    if (kw) return kw;
+    return sanitizeStr([item.brand, item.name || item.jpName].filter(Boolean).join(' '), 100);
+  }
+
+  function webCacheKey(query) {
+    return sanitizeStr(query, 100).toLowerCase();
+  }
+
+  function readWebCache(key) {
+    if (!key) return null;
+    const map = readJSON(STORAGE.websearch, {});
+    if (!map || typeof map !== 'object') return null;
+    const entry = map[key];
+    if (!entry || !entry.at || !Array.isArray(entry.results)) return null;
+    if (Date.now() - (Number(entry.at) || 0) > WEB_CACHE_TTL_MS) return null;
+    return { query: entry.query || '', results: entry.results, counts: entry.counts || null };
+  }
+
+  function writeWebCache(key, payload) {
+    if (!key || !payload) return;
+    const map = readJSON(STORAGE.websearch, {}) || {};
+    const now = Date.now();
+    const entries = Object.entries(map)
+      .filter(([, v]) => v && now - (Number(v.at) || 0) <= WEB_CACHE_TTL_MS)
+      .sort((a, b) => (Number(b[1].at) || 0) - (Number(a[1].at) || 0))
+      .slice(0, WEB_CACHE_MAX - 1);
+    const next = Object.fromEntries(entries);
+    next[key] = { at: now, query: payload.query || '', results: payload.results || [], counts: payload.counts || null };
+    writeJSON(STORAGE.websearch, next);
+  }
+
+  // 서버·캐시에서 온 결과를 화면에 넣기 전에 한 번 더 정제
+  function sanitizeWebResult(it) {
+    if (!it || typeof it !== 'object') return null;
+    const title = sanitizeStr(it.title, 120);
+    const link = safeUrl(it.link, ['https://', 'http://']);
+    if (!title || !link) return null;
+    const source = it.source === 'blog' ? 'blog' : 'web';
+    return {
+      title,
+      link,
+      description: sanitizeStr(it.description, 180),
+      source,
+      blogger: sanitizeStr(it.blogger, 30),
+      date: sanitizeStr(it.date, 10),
+    };
+  }
+
+  function webResultMeta(r) {
+    const bits = [];
+    bits.push(r.source === 'blog' ? '블로그' : '웹문서');
+    if (r.blogger) bits.push(r.blogger);
+    if (r.date) bits.push(r.date);
+    return bits.join(' · ');
+  }
+
+  function renderWebsearch() {
+    const card = els.websearchCard;
+    if (!card) return;
+    if (!current || current.loading) {
+      card.classList.add('hidden');
+      return;
+    }
+    const title = sanitizeStr(current.name || current.jpName || '', 120);
+    const query = websearchQueryFor(current);
+    if (!title || !query) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+
+    if (els.websearchQueryLine) els.websearchQueryLine.textContent = '검색어 · ' + query;
+
+    const state = current.websearch || null;
+
+    if (current.websearchLoading) {
+      els.websearchLoading.classList.remove('hidden');
+      els.websearchList.classList.add('hidden');
+      els.websearchEmpty.classList.add('hidden');
+      els.websearchError.classList.add('hidden');
+      els.websearchFoot.classList.add('hidden');
+      els.websearchBadge.textContent = '찾는 중';
+      return;
+    }
+
+    const results = (state && Array.isArray(state.results))
+      ? state.results.map(sanitizeWebResult).filter(Boolean) : [];
+
+    if (results.length) {
+      els.websearchLoading.classList.add('hidden');
+      els.websearchEmpty.classList.add('hidden');
+      els.websearchError.classList.add('hidden');
+      els.websearchList.classList.remove('hidden');
+      els.websearchList.innerHTML = '';
+      results.forEach((r) => {
+        const li = document.createElement('li');
+        li.className = 'websearch-item';
+
+        const a = document.createElement('a');
+        a.className = 'websearch-link';
+        a.href = r.link;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+
+        const t = document.createElement('span');
+        t.className = 'websearch-title';
+        t.textContent = r.title;
+        a.appendChild(t);
+
+        const meta = document.createElement('span');
+        meta.className = 'websearch-meta';
+        meta.textContent = webResultMeta(r);
+        a.appendChild(meta);
+
+        if (r.description) {
+          const d = document.createElement('span');
+          d.className = 'websearch-desc';
+          d.textContent = r.description;
+          a.appendChild(d);
+        }
+
+        li.appendChild(a);
+        els.websearchList.appendChild(li);
+      });
+      els.websearchFoot.classList.remove('hidden');
+      els.websearchBadge.textContent = state && state.cached ? '네이버 · 캐시' : '네이버';
+      return;
+    }
+
+    if (current.websearchError) {
+      els.websearchLoading.classList.add('hidden');
+      els.websearchList.classList.add('hidden');
+      els.websearchEmpty.classList.add('hidden');
+      els.websearchError.classList.remove('hidden');
+      els.websearchFoot.classList.add('hidden');
+      els.websearchBadge.textContent = '네이버';
+      els.websearchErrorText.textContent = current.websearchError;
+      return;
+    }
+
+    if (state) {
+      els.websearchLoading.classList.add('hidden');
+      els.websearchList.classList.add('hidden');
+      els.websearchError.classList.add('hidden');
+      els.websearchEmpty.classList.remove('hidden');
+      els.websearchFoot.classList.remove('hidden');
+      els.websearchBadge.textContent = '네이버';
+      return;
+    }
+
+    if (current.websearchTried) {
+      // 검색어를 고쳐서 다시 찾기 전 상태 — 카드가 사라지지 않게 안내만 한다
+      els.websearchLoading.classList.add('hidden');
+      els.websearchList.classList.add('hidden');
+      els.websearchError.classList.add('hidden');
+      els.websearchEmpty.classList.remove('hidden');
+      els.websearchFoot.classList.remove('hidden');
+      els.websearchBadge.textContent = '네이버';
+      return;
+    }
+
+    card.classList.add('hidden');
+  }
+
+  async function loadWebsearchForCurrent({ force = false } = {}) {
+    if (!current || current.loading) return;
+    const query = websearchQueryFor(current);
+    if (!query) return;
+    const key = webCacheKey(query);
+
+    if (!force) {
+      const cached = readWebCache(key);
+      if (cached) {
+        current.websearch = { ...cached, cached: true };
+        current.websearchLoading = false;
+        current.websearchError = '';
+        current.websearchTried = true;
+        renderWebsearch();
+        return;
+      }
+    }
+
+    const seq = ++webReqSeq;
+    const targetBarcode = current.barcode || '';
+    const targetQuery = query;
+    current.websearchLoading = true;
+    current.websearchError = '';
+    if (force) current.websearch = null;
+    renderWebsearch();
+
+    try {
+      const qs = new URLSearchParams({ mode: 'websearch', query });
+      const res = await fetch('/api/summary?' + qs.toString(), {
+        headers: { Accept: 'application/json' },
+      });
+      const data = await res.json().catch(() => null);
+      if (seq !== webReqSeq || !current || (current.barcode || '') !== targetBarcode) return;
+
+      current.websearchLoading = false;
+      current.websearchTried = true;
+      if (websearchQueryFor(current) !== targetQuery) {
+        // 불러오는 사이에 검색어가 바뀜 — 이 응답은 버리고 안내만 다시 그린다
+        renderWebsearch();
+        return;
+      }
+      if (!res.ok || !data || !data.ok) {
+        current.websearchError = (data && data.message) || '한국 웹·블로그 검색을 불러오지 못했어요.';
+        renderWebsearch();
+        return;
+      }
+      const payload = {
+        query: sanitizeStr(data.query, 100) || query,
+        results: (Array.isArray(data.results) ? data.results : []).slice(0, 6),
+        counts: data.counts && typeof data.counts === 'object' ? data.counts : null,
+      };
+      current.websearch = { ...payload, cached: !!data.cached };
+      current.websearchError = '';
+      writeWebCache(key, payload);
+      renderWebsearch();
+    } catch (_) {
+      if (seq !== webReqSeq || !current || (current.barcode || '') !== targetBarcode) return;
+      current.websearchLoading = false;
+      current.websearchError = '네트워크 문제로 한국 웹·블로그 검색을 불러오지 못했어요.';
+      current.websearchTried = true;
+      renderWebsearch();
     }
   }
 
@@ -1556,6 +1802,9 @@
     renderCalc();
     renderSharePreview();
     setTab('compare');
+
+    // 사진에서 품번·상품명을 읽었으니 한국 웹·블로그 검색도 바로 돌린다
+    loadWebsearchForCurrent();
 
     if (v.priceJpy) {
       const eff = cur.taxFree ? v.priceJpy / 1.1 : v.priceJpy;
@@ -1798,6 +2047,7 @@
     renderPartnerProxyResults();
     renderAiSummary();
     renderKreamQuick();
+    renderWebsearch();
 
     if (document.activeElement !== els.partnerLink) els.partnerLink.value = current.partnerLink || '';
     if (document.activeElement !== els.cardMemo) els.cardMemo.value = current.memo || '';
@@ -2785,10 +3035,17 @@
       renderSharePreview();
       toast('상품명을 적용했어요');
       loadAiSummaryForCurrent();
+      loadWebsearchForCurrent({ force: true });
     });
 
     if (els.btnAiRetry) {
       els.btnAiRetry.addEventListener('click', () => loadAiSummaryForCurrent({ force: true }));
+    }
+    if (els.btnWebsearchRetry) {
+      els.btnWebsearchRetry.addEventListener('click', () => loadWebsearchForCurrent({ force: true }));
+    }
+    if (els.btnWebsearchAgain) {
+      els.btnWebsearchAgain.addEventListener('click', () => loadWebsearchForCurrent({ force: true }));
     }
 
     // 검색어
@@ -2804,6 +3061,15 @@
       current.searchKeyword = buildDefaultKeyword();
       renderCompare();
       schedulePersist();
+      loadWebsearchForCurrent({ force: true });
+    });
+    // 검색어를 고치고 Enter를 누르면 그 검색어로 한국 웹·블로그를 다시 찾는다
+    els.searchKeyword.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (!current) return;
+      current.searchKeyword = sanitizeStr(els.searchKeyword.value, 100);
+      loadWebsearchForCurrent({ force: true });
     });
 
     // Yahoo
@@ -3106,6 +3372,8 @@
     current = loadCurrentFromStorage();
     bindEvents();
     renderAll();
+    // 저장된 상품으로 다시 열었을 때도 한국 웹·블로그 검색 결과를 바로 보여 준다
+    if (current && (current.name || current.jpName)) loadWebsearchForCurrent();
     handleUrlParams();
     loadRate();
     registerServiceWorker();
