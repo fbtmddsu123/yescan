@@ -1626,7 +1626,9 @@
         return;
       }
       if (!res.ok || !data || !data.ok) {
-        current.websearchError = (data && data.message) || '한국 웹·블로그 검색을 불러오지 못했어요.';
+        current.websearchError = (data && data.message) || (res.status === 404
+          ? '한국 웹·블로그 검색은 yenscan.vercel.app 에서 볼 수 있어요.'
+          : '한국 웹·블로그 검색을 불러오지 못했어요.');
         renderWebsearch();
         return;
       }
