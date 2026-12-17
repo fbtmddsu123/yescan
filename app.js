@@ -1413,7 +1413,10 @@
   }
 
   async function fileToJpegDataUrl(file) {
-    if (!file || !/^image\//.test(String(file.type || ''))) throw new Error('not_image');
+    if (!file) throw new Error('not_image');
+    const type = String(file.type || '');
+    // 일부 안드로이드 카메라·피커는 type을 비워 보낸다 — 비었으면 디코딩으로 판단
+    if (type && !/^image\//.test(type)) throw new Error('not_image');
     let source = null;
     try {
       if (typeof createImageBitmap === 'function') {
