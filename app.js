@@ -32,6 +32,13 @@
   const DEFAULT_RATE = 8.5;
   const RATE_URL = 'https://open.er-api.com/v6/latest/JPY';
   const OFF_BASE = 'https://world.openfoodfacts.org/api/v2/product/';
+  // 식품 외 상품(뷰티·생활용품)도 무료 공개 DB에서 함께 찾아본다
+  const BEAUTY_BASE = 'https://world.openbeautyfacts.org/api/v2/product/';
+  const PRODUCTS_BASE = 'https://world.openproductsfacts.org/api/v2/product/';
+  const KREAM_SEARCH_BASE = 'https://kream.co.kr/search?keyword=';
+  const FASHION_CATEGORIES = ['의류', '신발', '가방', '패션잡화'];
+  const VISION_MAX_SIDE = 1024;
+  const VISION_MAX_DATA_URL = 900000;
   const YAHOO_ENDPOINT = 'https://shopping.yahooapis.jp/ShoppingWebService/v3/itemSearch';
   const DISCLOSURE = '이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.';
   const TABS = ['scan', 'compare', 'calc', 'saved', 'settings'];
@@ -41,8 +48,8 @@
   /* 화면 모드별 안내 문구 — 관리자 전용 카드는 style.css가 html[data-mode]로 숨깁니다 */
   const MODE_COPY = {
     heroDesc: {
-      admin: '일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.',
-      customer: '일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하세요.',
+      admin: '일본 상품 바코드를 스캔하거나 옷·잡화 사진을 찍어 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.',
+      customer: '일본 상품 바코드를 스캔하거나 옷·잡화 사진을 찍어 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하세요.',
     },
     compareHint: {
       admin: '쿠팡 버튼은 일반 검색 링크예요. 수익은 아래에 내 파트너스 간편링크를 붙여 공유 카드로 만들면 연결돼요.',
@@ -53,8 +60,8 @@
       customer: '화면 테마와 환율, 저장 데이터를 관리해요. 설정은 이 브라우저에만 저장돼요.',
     },
     privacyHint: {
-      admin: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요.',
-      customer: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts, 환율 조회 시 open.er-api.com으로만 요청이 가요.',
+      admin: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts·Open Beauty Facts·Open Products Facts, 옷·잡화 사진 인식 시 Google Gemini, 환율 조회 시 open.er-api.com, Yahoo! API를 설정한 경우에만 Yahoo! JAPAN으로 요청이 가요. 찍은 사진은 저장하지 않아요.',
+      customer: '보관함과 설정은 이 브라우저(localStorage)에만 저장되며 서버로 전송되지 않아요. 상품 조회 시 Open Food Facts·Open Beauty Facts·Open Products Facts, 옷·잡화 사진 인식 시 Google Gemini, 환율 조회 시 open.er-api.com으로만 요청이 가요. 찍은 사진은 저장하지 않아요.',
     },
     savedEmptyDesc: {
       admin: '비교 탭에서 쿠팡 파트너스 간편링크와 판매가를 붙이고 저장해 보세요.',
@@ -361,8 +368,16 @@
       jpName: '',
       brand: '',
       quantity: '',
+      modelCode: '',
+      tagBarcode: '',        // 가격택에 인쇄된 바코드(상품 바코드와 별개)
+      priceOriginal: '',     // 할인 스티커가 붙기 전 정가(엔)
+      category: '',
+      color: '',
+      material: '',
+      kreamQuery: '',
+      vision: null,          // 사진 인식 결과 메타 { confidence, notes }
       image: '',
-      source: '',            // 'off' | 'notfound' | 'manual' | 'yahoo' | 'shared' | ''
+      source: '',            // 'off' | 'obf' | 'opf' | 'notfound' | 'manual' | 'yahoo' | 'shared' | 'vision' | ''
       note: '',
       nameEdited: false,
       searchKeyword: '',
@@ -410,9 +425,11 @@
     const c = readJSON(STORAGE.current, null);
     if (!c || typeof c !== 'object') return null;
     const barcode = String(c.barcode || '').replace(/\D/g, '').slice(0, 14);
-    if (!barcode) return null;
+    // 사진 인식 상품은 바코드가 없을 수 있다 — 이 경우 상품명이 있으면 복원
+    const isVision = c.source === 'vision' && typeof c.name === 'string' && c.name.trim() !== '';
+    if (!barcode && !isVision) return null;
     const cur = blankCurrent(barcode);
-    const strFields = ['name', 'jpName', 'brand', 'quantity', 'source', 'note', 'searchKeyword', 'jpy', 'sell', 'extra', 'memo'];
+    const strFields = ['name', 'jpName', 'brand', 'quantity', 'modelCode', 'tagBarcode', 'priceOriginal', 'category', 'color', 'material', 'kreamQuery', 'source', 'note', 'searchKeyword', 'jpy', 'sell', 'extra', 'memo'];
     for (const k of strFields) {
       if (typeof c[k] === 'string') cur[k] = c[k].slice(0, 300);
     }
@@ -420,6 +437,13 @@
     cur.jpName = sanitizeStr(cur.jpName, 160);
     cur.brand = sanitizeStr(cur.brand, 60);
     cur.quantity = sanitizeStr(cur.quantity, 40);
+    cur.modelCode = sanitizeStr(cur.modelCode, 40);
+    cur.tagBarcode = cur.tagBarcode.replace(/\D/g, '').slice(0, 14);
+    cur.priceOriginal = sanitizeStr(cur.priceOriginal, 16);
+    cur.category = sanitizeStr(cur.category, 20);
+    cur.color = sanitizeStr(cur.color, 20);
+    cur.material = sanitizeStr(cur.material, 30);
+    cur.kreamQuery = sanitizeStr(cur.kreamQuery, 80);
     cur.memo = sanitizeStr(cur.memo, 80);
     cur.jpy = sanitizeStr(cur.jpy, 16);
     cur.sell = sanitizeStr(cur.sell, 16);
@@ -429,6 +453,9 @@
     cur.taxFree = c.taxFree !== false;
     cur.nameEdited = !!c.nameEdited;
     cur.loading = false;
+    cur.vision = (c.vision && typeof c.vision === 'object')
+      ? { confidence: sanitizeStr(c.vision.confidence, 10), notes: sanitizeStr(c.vision.notes, 40) }
+      : null;
     cur.yahooItems = Array.isArray(c.yahooItems)
       ? c.yahooItems.slice(0, 12).map(sanitizeYahooItem).filter(Boolean) : [];
     cur.partnerItems = Array.isArray(c.partnerItems)
@@ -863,9 +890,9 @@
   /* =========================================================
      Open Food Facts / Yahoo / 파트너스 프록시
      ========================================================= */
-  async function fetchOpenFoodFacts(barcode) {
+  async function fetchFactsProduct(baseUrl, barcode) {
     const fields = 'code,status,product_name,product_name_ja,product_name_ko,brands,quantity,image_front_small_url,image_front_url';
-    const url = OFF_BASE + encodeURIComponent(barcode) + '.json?fields=' + fields;
+    const url = baseUrl + encodeURIComponent(barcode) + '.json?fields=' + fields;
     try {
       const data = await fetchJsonWithTimeout(url, 12000);
       if (!data || Number(data.status) !== 1 || !data.product) return { found: false, error: 'notfound' };
@@ -886,6 +913,23 @@
         error: (err && err.name === 'AbortError') ? 'timeout' : 'network',
       };
     }
+  }
+
+  // 식품(OFF) → 뷰티(OBF) → 생활용품(OPF) 순으로 우선순위를 두고 한 번에 조회
+  async function fetchPublicProduct(barcode) {
+    const bases = [
+      { base: OFF_BASE, source: 'off' },
+      { base: BEAUTY_BASE, source: 'obf' },
+      { base: PRODUCTS_BASE, source: 'opf' },
+    ];
+    const settled = await Promise.allSettled(bases.map((b) => fetchFactsProduct(b.base, barcode)));
+    const results = settled.map((r) => (r.status === 'fulfilled' && r.value ? r.value : { found: false, error: 'network' }));
+    for (let i = 0; i < results.length; i += 1) {
+      if (results[i].found) return { ...results[i], source: bases[i].source };
+    }
+    const networkHit = results.some((r) => r.error === 'network');
+    const allTimeout = results.every((r) => r.error === 'timeout');
+    return { found: false, error: networkHit ? 'network' : (allTimeout ? 'timeout' : 'notfound') };
   }
 
   function buildDefaultKeyword() {
@@ -1126,16 +1170,16 @@
     renderSharePreview();
     setTab('compare');
 
-    const off = await fetchOpenFoodFacts(barcode);
+    const facts = await fetchPublicProduct(barcode);
     if (seq !== lookupSeq) return; // 더 최신 조회가 시작됨
     current.loading = false;
-    if (off.found) {
-      current.source = 'off';
-      current.name = off.name;
-      current.jpName = off.jpName;
-      current.brand = off.brand;
-      current.quantity = off.quantity;
-      current.image = off.image;
+    if (facts.found) {
+      current.source = facts.source || 'off';
+      current.name = facts.name;
+      current.jpName = facts.jpName;
+      current.brand = facts.brand;
+      current.quantity = facts.quantity;
+      current.image = facts.image;
       current.searchKeyword = buildDefaultKeyword();
       current.note = '';
     } else {
@@ -1146,7 +1190,7 @@
       current.quantity = '';
       current.image = '';
       current.searchKeyword = '';
-      current.note = off.error === 'network' || off.error === 'timeout'
+      current.note = facts.error === 'network' || facts.error === 'timeout'
         ? '네트워크 오류로 상품 정보를 불러오지 못했어요. 아래에서 직접 찾아보세요.'
         : '';
     }
@@ -1155,7 +1199,7 @@
     renderCalc();
     renderSharePreview();
 
-    if (off.found) {
+    if (facts.found) {
       toast('상품 정보를 불러왔어요');
       loadAiSummaryForCurrent();
     } else if (settings.yahooClientId) {
@@ -1314,6 +1358,255 @@
   }
 
   /* =========================================================
+     사진(옷·잡화) AI 인식
+     - 카메라로 찍거나 앨범에서 고른 사진을 최대 1024px JPEG로 축소
+     - /api/summary (mode: 'vision')로 보내 브랜드·상품명(한/영/일)·품번·엔화 가격·KREAM 검색어를 받는다
+     - 사진은 저장하지 않고 이 화면 미리보기로만 메모리에 둔다
+     ========================================================= */
+  let scanMode = 'barcode';
+  const photo = { busy: false, seq: 0, previewUrl: '' };
+
+  function setPhotoStatus(text, kind) {
+    const el = els.photoStatus;
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'photo-status' + (kind ? ' ' + kind : '');
+  }
+
+  function setScanMode(mode) {
+    scanMode = mode === 'photo' ? 'photo' : 'barcode';
+    $$('.scan-mode-btn').forEach((b) => {
+      const on = b.dataset.scanMode === scanMode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
+    if (els.scanPanelBarcode) els.scanPanelBarcode.classList.toggle('hidden', scanMode !== 'barcode');
+    if (els.scanPanelPhoto) els.scanPanelPhoto.classList.toggle('hidden', scanMode !== 'photo');
+    if (scanMode === 'photo') stopScanner();
+  }
+
+  function openPhotoInput(kind) {
+    const input = kind === 'camera' ? els.photoInputCamera : els.photoInputFile;
+    if (!input) return;
+    try { input.click(); } catch (_) { toast('이 브라우저에서는 사진을 열 수 없어요'); }
+  }
+
+  // 바코드 미등록 안내에서 사진 스캔으로 바로 이어 준다
+  function goPhotoScan(kind) {
+    setTab('scan', { scroll: false });
+    setScanMode('photo');
+    const card = els.photoCard;
+    if (card && card.scrollIntoView) {
+      try { card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (_) { /* noop */ }
+    }
+    openPhotoInput(kind);
+  }
+
+  function loadImageElement(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode_failed')); };
+      img.src = url;
+    });
+  }
+
+  async function fileToJpegDataUrl(file) {
+    if (!file || !/^image\//.test(String(file.type || ''))) throw new Error('not_image');
+    let source = null;
+    try {
+      if (typeof createImageBitmap === 'function') {
+        source = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      }
+    } catch (_) { source = null; }
+    if (!source) source = await loadImageElement(file);
+
+    const w0 = source.width || source.naturalWidth || 0;
+    const h0 = source.height || source.naturalHeight || 0;
+    if (!w0 || !h0) throw new Error('decode_failed');
+
+    const scale = Math.min(1, VISION_MAX_SIDE / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('decode_failed');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(source, 0, 0, w, h);
+    if (source.close) { try { source.close(); } catch (_) { /* noop */ } }
+
+    let quality = 0.82;
+    let dataUrl = canvas.toDataURL('image/jpeg', quality);
+    while (dataUrl.length > VISION_MAX_DATA_URL && quality > 0.45) {
+      quality -= 0.12;
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+    return dataUrl;
+  }
+
+  function showPhotoPreview(dataUrl) {
+    photo.previewUrl = dataUrl || '';
+    if (els.photoPreview && dataUrl) els.photoPreview.src = dataUrl;
+    if (els.photoPreviewWrap) els.photoPreviewWrap.classList.toggle('hidden', !dataUrl);
+    renderProductImage();
+  }
+
+  function clearPhoto() {
+    photo.seq += 1;
+    photo.busy = false;
+    showPhotoPreview('');
+    if (els.photoPreview) els.photoPreview.removeAttribute('src');
+    setPhotoStatus('사진을 지웠어요. 다시 찍어 보세요.');
+    if (els.photoLoading) els.photoLoading.classList.add('hidden');
+    if (els.btnPhotoCapture) els.btnPhotoCapture.disabled = false;
+    if (els.btnPhotoPick) els.btnPhotoPick.disabled = false;
+  }
+
+  async function handlePhotoFile(file) {
+    if (!file || photo.busy) return;
+    photo.busy = true;
+    const seq = ++photo.seq;
+    els.photoLoading.classList.remove('hidden');
+    setPhotoStatus('사진을 준비하는 중…');
+    if (els.btnPhotoCapture) els.btnPhotoCapture.disabled = true;
+    if (els.btnPhotoPick) els.btnPhotoPick.disabled = true;
+    try {
+      const dataUrl = await fileToJpegDataUrl(file);
+      if (seq !== photo.seq) return;
+      showPhotoPreview(dataUrl);
+      setPhotoStatus('사진에서 브랜드·품번·가격을 읽는 중…');
+
+      const res = await fetch('/api/summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ mode: 'vision', image: dataUrl }),
+      });
+      const data = await res.json().catch(() => null);
+      if (seq !== photo.seq) return;
+
+      if (!res.ok || !data || !data.ok || !data.vision) {
+        setPhotoStatus((data && data.message) || '사진을 인식하지 못했어요. 가격택을 가까이에서 다시 찍어 주세요.', 'error');
+        return;
+      }
+      if (data.vision.empty) {
+        setPhotoStatus(data.message || '사진에서 상품 정보를 읽지 못했어요. 가격택이나 라벨을 가까이에서 다시 찍어 주세요.', 'error');
+        return;
+      }
+      setPhotoStatus('사진에서 읽었어요. 비교 탭에서 확인하세요.', 'ok');
+      applyVisionResult(data.vision);
+    } catch (err) {
+      if (seq !== photo.seq) return;
+      const msg = err && err.message === 'not_image'
+        ? '사진 파일(이미지)만 올릴 수 있어요.'
+        : '사진을 처리하지 못했어요. 다시 찍어 주세요.';
+      setPhotoStatus(msg, 'error');
+    } finally {
+      photo.busy = false;
+      if (els.photoLoading) els.photoLoading.classList.add('hidden');
+      if (els.btnPhotoCapture) els.btnPhotoCapture.disabled = false;
+      if (els.btnPhotoPick) els.btnPhotoPick.disabled = false;
+    }
+  }
+
+  function applyVisionResult(v) {
+    const brand = sanitizeStr(v.brand, 60);
+    const nameKo = sanitizeStr(v.nameKo, 80);
+    const nameEn = sanitizeStr(v.nameEn, 90);
+    const nameJa = sanitizeStr(v.nameJa, 90);
+    const modelCode = sanitizeStr(v.modelCode || v.itemCode, 40);
+    const title = nameKo || nameEn || nameJa || brand || (modelCode ? '품번 ' + modelCode : '사진 인식 상품');
+
+    const cur = blankCurrent('');
+    cur.source = 'vision';
+    cur.brand = brand;
+    cur.name = title;
+    cur.jpName = sanitizeStr([brand, nameJa || nameEn].filter(Boolean).join(' '), 160);
+    cur.modelCode = modelCode;
+    cur.tagBarcode = String(v.barcode || '').replace(/\D/g, '').slice(0, 14);
+    cur.priceOriginal = v.priceOriginalJpy ? String(v.priceOriginalJpy) : '';
+    cur.category = sanitizeStr(v.category, 20);
+    cur.color = sanitizeStr(v.color, 20);
+    cur.material = sanitizeStr(v.material, 30);
+    // 크림 검색어: AI가 준 영문 검색어 → 없으면 「브랜드 품번」 또는 품번만
+    cur.kreamQuery = sanitizeStr(v.kreamQuery, 80) ||
+      sanitizeStr([brand, modelCode].filter(Boolean).join(' '), 80);
+    cur.vision = { confidence: sanitizeStr(v.confidence, 10), notes: sanitizeStr(v.notes, 40) };
+    cur.searchKeyword = sanitizeStr([brand, nameKo || nameEn].filter(Boolean).join(' ') || title, 100);
+    if (v.priceJpy) {
+      cur.jpy = String(v.priceJpy);
+      // 税込 가격이면 면세 10% 계산을 켜고, 税抜 가격이면 그대로 둔다
+      cur.taxFree = v.priceIncludesTax !== false;
+    } else {
+      cur.jpy = '';
+      cur.taxFree = true;
+    }
+    cur.loading = false;
+
+    current = cur;
+    persistCurrentNow();
+    renderCompare();
+    renderCalc();
+    renderSharePreview();
+    setTab('compare');
+
+    if (v.priceJpy) {
+      const eff = cur.taxFree ? v.priceJpy / 1.1 : v.priceJpy;
+      const saved = (v.priceOriginalJpy && v.priceOriginalJpy > v.priceJpy)
+        ? ' (정가 ¥' + fmtNum(v.priceOriginalJpy) + ')'
+        : '';
+      toast('사진에서 읽었어요 · ¥' + fmtNum(v.priceJpy) + saved + ' → 약 ' + won(eff * rate));
+    } else {
+      toast(modelCode ? '사진에서 품번 ' + modelCode + '을 읽었어요' : '사진에서 상품 정보를 읽었어요');
+    }
+  }
+
+  function isFashionCategory(cat) {
+    return FASHION_CATEGORIES.includes(String(cat || '').trim());
+  }
+
+  // 크림 검색어: AI가 만든 영문 검색어 → 없으면 브랜드 + 영문/한글 상품명
+  function kreamKeyword() {
+    if (!current) return '';
+    if (current.kreamQuery) return sanitizeStr(current.kreamQuery, 80);
+    const parts = [current.brand, current.nameEn || current.name].filter(Boolean);
+    return sanitizeStr(parts.join(' '), 80);
+  }
+
+  function buildKreamUrl(query) {
+    const q = sanitizeStr(query, 80);
+    return KREAM_SEARCH_BASE + encodeURIComponent(q);
+  }
+
+  function openKreamSearch(query) {
+    const q = sanitizeStr(query, 80);
+    if (!q) { toast('크림에서 검색할 브랜드·모델명을 입력해 주세요'); if (els.kreamQuery) els.kreamQuery.focus(); return; }
+    let win = null;
+    try { win = window.open(buildKreamUrl(q), '_blank'); } catch (_) { win = null; }
+    if (win) { try { win.opener = null; } catch (_) { /* noop */ } }
+    else { toast('팝업이 차단됐어요. 아래 크림 버튼을 눌러 주세요'); }
+  }
+
+  function renderKreamQuick() {
+    const card = els.kreamQuickCard;
+    if (!card) return;
+    const show = !!(current && (current.kreamQuery || isFashionCategory(current.category)));
+    card.classList.toggle('hidden', !show);
+    if (!show) return;
+    const kw = kreamKeyword();
+    if (els.kreamQuery && document.activeElement !== els.kreamQuery) els.kreamQuery.value = kw;
+    if (els.kreamHint) {
+      els.kreamHint.textContent = current.kreamQuery
+        ? 'AI가 고른 영문 검색어예요. 크림은 영문 브랜드명으로 찾을 때 가장 잘 나와요.'
+        : '브랜드·모델명으로 검색어를 채웠어요. 필요하면 고쳐 주세요.';
+    }
+  }
+
+  /* =========================================================
      비교 탭 렌더
      ========================================================= */
   function hideError(el) { if (el) { el.hidden = true; el.textContent = ''; } }
@@ -1322,10 +1615,13 @@
   function sourceLabel(src) {
     switch (src) {
       case 'off': return 'Open Food Facts';
+      case 'obf': return 'Open Beauty Facts';
+      case 'opf': return 'Open Products Facts';
       case 'notfound': return 'DB 미등록';
       case 'manual': return '직접 입력';
       case 'yahoo': return 'Yahoo! 쇼핑';
       case 'shared': return '공유 카드';
+      case 'vision': return 'AI 사진 인식';
       default: return '상품 정보';
     }
   }
@@ -1334,15 +1630,25 @@
     if (!current) return '';
     if (current.loading) return '';
     if (current.nameEdited) return '직접 입력한 상품명이 적용돼 있어요.';
+    if (current.source === 'vision') {
+      const v = current.vision || {};
+      const bits = ['사진에서 읽은 정보예요'];
+      if (v.notes) bits.push(v.notes);
+      if (v.confidence === 'low') bits.push('정확도가 낮아요 — 가격택을 가까이에서 다시 찍어 보세요');
+      else if (v.confidence === 'medium') bits.push('사진만 보고 추정했어요 — 가격택을 찍으면 더 정확해요');
+      return bits.join(' · ');
+    }
     if (current.source === 'off') return 'Open Food Facts에서 불러온 정보예요.';
-    if (current.source === 'notfound') return 'Open Food Facts에 등록되지 않은 상품이에요. 아래에서 상품명을 확인해 주세요.';
+    if (current.source === 'obf') return 'Open Beauty Facts에서 불러온 뷰티 정보예요.';
+    if (current.source === 'opf') return 'Open Products Facts에서 불러온 정보예요.';
+    if (current.source === 'notfound') return '공개 DB에 등록되지 않은 상품이에요. 위의 📸 사진 탭에서 가격택을 찍거나 아래에서 상품명을 확인해 주세요.';
     if (current.source === 'yahoo') return 'Yahoo! 쇼핑 결과에서 가져온 상품명이에요.';
     if (current.source === 'manual') return '직접 입력한 상품명이에요.';
     return current.note || '';
   }
 
   function updateLookupLinks() {
-    const q = encodeURIComponent(current.barcode || '');
+    const q = encodeURIComponent(current.barcode || getKeyword() || '');
     els.lookGoogle.href = 'https://www.google.com/search?q=' + q;
     els.lookYahoo.href = 'https://search.yahoo.co.jp/search?p=' + q;
     els.lookRakuten.href = 'https://search.rakuten.co.jp/search/mall/' + q + '/';
@@ -1350,19 +1656,21 @@
   }
 
   function updateCompareLinks() {
-    const kw = getKeyword() || (current ? current.barcode : '') || '';
+    const kw = getKeyword() || (current ? (current.barcode || current.modelCode) : '') || '';
     const q = encodeURIComponent(kw);
     els.linkCoupang.href = 'https://www.coupang.com/np/search?q=' + q;
-    els.linkKream.href = 'https://kream.co.kr/search?keyword=' + q;
+    els.linkKream.href = buildKreamUrl(kreamKeyword() || kw);
     els.linkNaver.href = 'https://search.shopping.naver.com/search/all?query=' + q + '&sort=price_asc';
   }
 
   function renderProductImage() {
     const img = els.productImage;
     const ph = els.productPlaceholder;
-    if (current && current.image) {
+    const photoSrc = (current && current.source === 'vision' && !current.image) ? photo.previewUrl : '';
+    const src = (current && current.image) || photoSrc;
+    if (src) {
       img.onerror = () => { img.hidden = true; ph.hidden = false; };
-      img.src = current.image;
+      img.src = src;
       img.hidden = false;
       ph.hidden = true;
     } else {
@@ -1370,6 +1678,55 @@
       img.removeAttribute('src');
       ph.hidden = false;
     }
+  }
+
+  // 사진에서 읽은 엔화 가격 → 면세·원화 환산을 상품 카드에 바로 보여 준다
+  function renderProductPriceLine() {
+    const el = els.productPriceLine;
+    if (!el) return;
+    const jpy = current ? parseNumber(current.jpy) : NaN;
+    if (!Number.isFinite(jpy) || jpy <= 0) {
+      el.innerHTML = '';
+      el.classList.add('hidden');
+      return;
+    }
+    const taxFree = current.taxFree !== false;
+    const eff = taxFree ? jpy / 1.1 : jpy;
+    const orig = parseNumber(current.priceOriginal);
+    const parts = [];
+    if (Number.isFinite(orig) && orig > jpy) {
+      const off = Math.round((1 - jpy / orig) * 100);
+      parts.push(`<span class="pp-orig">¥${esc(fmtNum(orig))}</span> → <b>¥${esc(fmtNum(jpy))}</b> <span class="pp-off">${off}% 할인</span>`);
+    } else {
+      parts.push(`일본 <b>¥${esc(fmtNum(jpy))}</b>`);
+    }
+    parts.push(taxFree
+      ? `<span class="pp-dim">면세 ¥${esc(fmtNum(eff))}</span>`
+      : '<span class="pp-dim">세금 포함가 그대로</span>');
+    parts.push(`→ 약 <b>${esc(won(eff * rate))}</b>`);
+    el.innerHTML = parts.join(' ');
+    el.classList.remove('hidden');
+  }
+
+  function renderVisionMeta() {
+    const el = els.productVisionMeta;
+    if (!el) return;
+    if (!current || current.source !== 'vision') {
+      el.innerHTML = '';
+      el.classList.add('hidden');
+      return;
+    }
+    const chips = [];
+    if (current.category) chips.push(`<span class="vm-chip">${esc(current.category)}</span>`);
+    if (current.modelCode) chips.push(`<span class="vm-chip vm-code">품번 ${esc(current.modelCode)}</span>`);
+    if (current.color) chips.push(`<span class="vm-chip">${esc(current.color)}</span>`);
+    if (current.material) chips.push(`<span class="vm-chip">${esc(current.material)}</span>`);
+    if (current.vision && current.vision.confidence === 'low') chips.push('<span class="vm-chip vm-warn">정확도 낮음</span>');
+    if (current.tagBarcode) {
+      chips.push(`<button class="vm-chip vm-link" type="button" data-barcode-lookup="${esc(current.tagBarcode)}">택 바코드 ${esc(current.tagBarcode)} 조회</button>`);
+    }
+    el.innerHTML = chips.join('');
+    el.classList.toggle('hidden', chips.length === 0);
   }
 
   function renderCompare() {
@@ -1394,18 +1751,28 @@
     const metaParts = [];
     if (current.brand) metaParts.push(current.brand);
     if (current.quantity) metaParts.push(current.quantity);
+    if (current.modelCode) metaParts.push('품번 ' + current.modelCode);
     els.productMeta.textContent = metaParts.join(' · ');
 
+    renderProductPriceLine();
+    renderVisionMeta();
     els.productNote.textContent = noteText();
 
     els.productSource.textContent = current.loading ? '조회 중…' : sourceLabel(current.source);
     let badgeCls = 'badge';
     if (current.source === 'notfound') badgeCls += ' badge-warn';
-    else if (current.source === 'off') badgeCls += ' badge-ok';
+    else if (current.source === 'off' || current.source === 'obf' || current.source === 'opf') badgeCls += ' badge-ok';
+    else if (current.source === 'vision') badgeCls += ' badge-ai';
     els.productSource.className = badgeCls;
 
-    els.productBarcodeBtn.textContent = current.barcode || '—';
-    els.productBarcodeBtn.title = '바코드 복사';
+    if (current.barcode) {
+      els.productBarcodeBtn.textContent = current.barcode;
+      els.productBarcodeBtn.title = '바코드 복사';
+      els.productBarcodeBtn.classList.remove('hidden');
+    } else {
+      els.productBarcodeBtn.textContent = '';
+      els.productBarcodeBtn.classList.add('hidden');
+    }
 
     renderProductImage();
 
@@ -1421,6 +1788,7 @@
     renderYahooUI();
     renderPartnerProxyResults();
     renderAiSummary();
+    renderKreamQuick();
 
     if (document.activeElement !== els.partnerLink) els.partnerLink.value = current.partnerLink || '';
     if (document.activeElement !== els.cardMemo) els.cardMemo.value = current.memo || '';
@@ -1805,6 +2173,9 @@
       jpName: sanitizeStr(current.jpName, 160),
       brand: sanitizeStr(current.brand, 60),
       quantity: sanitizeStr(current.quantity, 40),
+      modelCode: sanitizeStr(current.modelCode, 40),
+      category: sanitizeStr(current.category, 20),
+      kreamQuery: sanitizeStr(current.kreamQuery, 80),
       image: safeUrl(current.image, ['https://']),
       searchKeyword: sanitizeStr(current.searchKeyword, 100),
       jpy: String(current.jpy || '').slice(0, 16),
@@ -1892,6 +2263,9 @@
     c.jpName = sanitizeStr(it.jpName, 160);
     c.brand = sanitizeStr(it.brand, 60);
     c.quantity = sanitizeStr(it.quantity, 40);
+    c.modelCode = sanitizeStr(it.modelCode, 40);
+    c.category = sanitizeStr(it.category, 20);
+    c.kreamQuery = sanitizeStr(it.kreamQuery, 80);
     c.image = safeUrl(it.image, ['https://']);
     c.source = it.source || (c.name ? 'manual' : '');
     c.searchKeyword = sanitizeStr(it.searchKeyword, 100) || c.name;
@@ -2262,6 +2636,52 @@
       const btn = e.target.closest('.sample-item');
       if (!btn) return;
       handleBarcode(btn.dataset.barcode);
+    });
+
+    // 스캔 방식 전환 (바코드 / 사진)
+    $$('.scan-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setScanMode(btn.dataset.scanMode));
+    });
+
+    // 사진(옷·잡화) AI 스캔 마운트
+    if (els.btnPhotoCapture) els.btnPhotoCapture.addEventListener('click', () => openPhotoInput('camera'));
+    if (els.btnPhotoPick) els.btnPhotoPick.addEventListener('click', () => openPhotoInput('file'));
+    [els.photoInputCamera, els.photoInputFile].forEach((input) => {
+      if (!input) return;
+      input.addEventListener('change', () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (file) handlePhotoFile(file);
+      });
+    });
+    if (els.btnPhotoClear) els.btnPhotoClear.addEventListener('click', clearPhoto);
+
+    // 바코드 미등록 안내 → 사진 스캔으로 이어서
+    if (els.btnNotFoundCapture) els.btnNotFoundCapture.addEventListener('click', () => goPhotoScan('camera'));
+    if (els.btnNotFoundPick) els.btnNotFoundPick.addEventListener('click', () => goPhotoScan('file'));
+
+    // 크림 시세 바로 검색
+    if (els.btnKreamSearch) {
+      els.btnKreamSearch.addEventListener('click', () => openKreamSearch(els.kreamQuery ? els.kreamQuery.value : ''));
+    }
+    if (els.kreamQuery) {
+      els.kreamQuery.addEventListener('input', () => {
+        if (current) { current.kreamQuery = els.kreamQuery.value.slice(0, 80); schedulePersist(); }
+        updateCompareLinks();
+      });
+      els.kreamQuery.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); openKreamSearch(els.kreamQuery.value); }
+      });
+    }
+
+    // 사진에서 읽은 택 바코드 → 공개 DB 조회
+    document.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-barcode-lookup]');
+      if (!btn) return;
+      const code = normalizeBarcode(btn.dataset.barcodeLookup || '');
+      if (!isValidBarcode(code)) { toast('바코드 번호를 확인해 주세요'); return; }
+      setTab('scan', { scroll: false });
+      handleBarcode(code);
     });
 
     // 내 주변 일본 매장 찾기

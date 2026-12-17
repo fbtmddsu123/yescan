@@ -1558,3 +1558,130 @@ html:not([data-mode="admin"]) #partnerCard {
 .ai-error .hint {
   margin: 0;
 }
+
+/* =========================================================
+   v1.0.8 — 사진(옷·잡화) AI 스캔 · 크림 바로 검색
+   ========================================================= */
+.scan-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 12px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+}
+.scan-mode-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 11px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.scan-mode-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.scan-mode-btn:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+
+.photo-actions { display: grid; gap: 8px; margin-top: 4px; }
+.photo-actions .btn-block { margin-top: 0; }
+.file-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.photo-preview {
+  position: relative;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+.photo-preview img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: contain;
+  background: #000;
+}
+.photo-preview .btn { position: absolute; top: 8px; right: 8px; }
+.photo-status {
+  margin: 2px 0 0;
+  min-height: 1px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.photo-status.error { color: var(--red); }
+.photo-status.ok { color: var(--mint); }
+.photo-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.photo-examples-label { font-size: 11.5px; font-weight: 700; color: var(--text-dim); }
+.example-chip {
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.product-price-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  margin: 7px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.product-price-line b { font-weight: 800; }
+.pp-orig { color: var(--text-dim); text-decoration: line-through; }
+.pp-off { color: var(--coral); font-weight: 800; }
+.pp-dim { color: var(--text-muted); }
+
+.vision-meta { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
+.vm-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.vm-code { color: var(--text); font-weight: 800; }
+.vm-warn { color: var(--yellow-ink); background: var(--yellow-soft); border-color: rgba(255, 209, 102, 0.35); }
+.vm-link { cursor: pointer; color: var(--blue); border-color: rgba(125, 180, 255, 0.4); }
+
+.notfound-actions { margin-top: 10px; }
+.kream-card {
+  border-color: rgba(255, 107, 94, 0.35);
+  background: linear-gradient(180deg, var(--coral-soft), var(--surface) 62%);
+}
+.kream-card .input-row { margin-top: 10px; }

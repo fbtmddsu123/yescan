@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>옌스캔 — 일본 바코드 한국 가격비교</title>
-  <meta name="description" content="일본 상품 바코드(JAN/EAN)를 스캔해 일본 상품 정보, 실시간 엔화 환산가, 크림·쿠팡·네이버쇼핑 최저가를 한 번에 비교하는 모바일 웹앱">
+  <title>옌스캔 — 일본 바코드·옷 사진 한국 가격비교</title>
+  <meta name="description" content="일본 상품 바코드(JAN/EAN)나 옷·잡화 사진을 스캔해 일본 상품 정보, 실시간 엔화 환산가, 크림·쿠팡·네이버쇼핑 최저가를 한 번에 비교하는 모바일 웹앱">
   <meta name="theme-color" content="#0b1220">
   <meta name="color-scheme" content="dark light">
   <meta name="mobile-web-app-capable" content="yes">
@@ -13,8 +13,8 @@
   <meta name="apple-mobile-web-app-title" content="옌스캔">
   <meta name="format-detection" content="telephone=no">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="옌스캔 — 일본 바코드 한국 가격비교">
-  <meta property="og:description" content="일본 상품 바코드만 찍으면 엔화 환산가와 크림·쿠팡·네이버 최저가를 바로 비교해요.">
+  <meta property="og:title" content="옌스캔 — 일본 바코드·옷 사진 한국 가격비교">
+  <meta property="og:description" content="일본 상품 바코드나 옷·잡화 사진을 찍으면 엔화 환산가와 크림·쿠팡·네이버 최저가를 바로 비교해요.">
   <script>
     /* 관리자(내 전용) 모드 판별 — 첫 페인트 전에 적용해 관리자 UI가 깜빡이지 않게 함
        ?admin=1 → 이 브라우저에 관리자 모드 저장 / ?admin=0 → 해제 */
@@ -71,11 +71,21 @@
       <!-- ============ 탭 1: 스캔 ============ -->
       <section id="view-scan" class="view active" data-view="scan" aria-label="바코드 스캔">
         <div class="hero">
-          <span class="eyebrow">JAN · EAN-13 · EAN-8</span>
-          <h2>바코드만 찍으면<br>한국 판매가가 보여요</h2>
+          <span class="eyebrow">JAN · EAN-13 · EAN-8 · AI 사진 인식</span>
+          <h2>바코드도, 옷도 찍으면<br>한국 판매가가 보여요</h2>
           <p id="heroDesc">일본 상품 바코드를 스캔해 상품 정보 · 엔화 환산가 · 크림/쿠팡/네이버 최저가를 한 번에 확인하고, 내 쿠팡 파트너스 링크로 공유하세요.</p>
         </div>
 
+        <div class="scan-mode-tabs" role="group" aria-label="스캔 방식 선택">
+          <button class="scan-mode-btn active" type="button" data-scan-mode="barcode" aria-pressed="true">
+            <span aria-hidden="true">🔖</span> 바코드
+          </button>
+          <button class="scan-mode-btn" type="button" data-scan-mode="photo" aria-pressed="false">
+            <span aria-hidden="true">📸</span> 사진 (옷·잡화)
+          </button>
+        </div>
+
+        <div id="scanPanelBarcode">
         <div class="card scanner-card">
           <div class="scanner-stage" id="scannerStage">
             <div id="reader" class="reader" aria-label="카메라 바코드 스캔 화면"></div>
@@ -141,6 +151,52 @@
             </button>
           </div>
           <p class="hint">실제 JAN 코드예요. 식품은 Open Food Facts에서 자동 조회되고, 비오레 같은 뷰티·잡화는 조회 후 검색 버튼으로 상품명을 확인할 수 있어요.</p>
+          <p class="hint">👕 <b>옷·신발·가방·잡화</b>(유니클로 · 스투시 · 아크테릭스 · 나이키 등)는 바코드가 없거나 식품 DB에 없어요. 위 <b>📸 사진</b> 탭에서 가격택이나 제품을 찍으면 브랜드 · 상품명 · 품번 · 엔화 가격을 AI가 읽어 크림 검색까지 이어 줘요.</p>
+        </div>
+        </div>
+
+        <!-- ============ 사진(옷·잡화) AI 스캔 ============ -->
+        <div id="scanPanelPhoto" class="hidden">
+          <div class="card photo-card" id="photoCard">
+            <div class="card-head">
+              <h3 class="card-title">📸 옷·잡화 사진으로 찾기</h3>
+              <span class="badge badge-ai">AI 인식</span>
+            </div>
+            <p class="hint">가격택 · 케어라벨 · 브랜드 탭, 또는 <b>옷·신발 실물</b>을 찍으면 브랜드 · 상품명 · 품번 · 엔화 가격을 읽어 크림(KREAM) 검색어까지 만들어요.</p>
+
+            <div id="photoPreviewWrap" class="photo-preview hidden">
+              <img id="photoPreview" alt="찍은 사진 미리보기" referrerpolicy="no-referrer">
+              <button id="btnPhotoClear" class="btn btn-ghost btn-sm" type="button">사진 지우기</button>
+            </div>
+
+            <div class="photo-actions">
+              <button id="btnPhotoCapture" class="btn btn-primary btn-lg btn-block" type="button">
+                <span aria-hidden="true">📷</span> 가격택·제품 찍기
+              </button>
+              <button id="btnPhotoPick" class="btn btn-secondary btn-block" type="button">
+                <span aria-hidden="true">🖼</span> 앨범에서 사진 선택
+              </button>
+            </div>
+
+            <input id="photoInputCamera" class="file-input-hidden" type="file" accept="image/*" capture="environment" aria-label="카메라로 가격택·제품 찍기">
+            <input id="photoInputFile" class="file-input-hidden" type="file" accept="image/*" aria-label="앨범에서 사진 선택">
+
+            <div id="photoLoading" class="ai-loading hidden">
+              <span class="spinner" aria-hidden="true"></span>
+              <span>사진에서 브랜드·품번·가격을 읽는 중…</span>
+            </div>
+            <p id="photoStatus" class="photo-status" role="status" aria-live="polite"></p>
+
+            <div class="photo-examples">
+              <span class="photo-examples-label">이런 게 돼요</span>
+              <span class="example-chip">유니클로 가격택</span>
+              <span class="example-chip">스투시 태그</span>
+              <span class="example-chip">아크테릭스 재킷</span>
+              <span class="example-chip">나이키 슈박스</span>
+              <span class="example-chip">돈키호테 잡화</span>
+            </div>
+            <p class="hint">사진은 축소(최대 1024px)해서 한국어·일본어·영문 인식용으로만 전송하고 저장하지 않아요. 무료 AI 보호를 위해 1분에 몇 장까지만 인식돼요.</p>
+          </div>
         </div>
       </section>
 
@@ -179,13 +235,19 @@
               </div>
               <h3 id="productName" class="product-name"></h3>
               <p id="productMeta" class="product-meta"></p>
+              <p id="productPriceLine" class="product-price-line hidden"></p>
+              <p id="productVisionMeta" class="vision-meta hidden"></p>
               <p id="productNote" class="product-note"></p>
             </div>
           </div>
 
           <div id="notFoundCard" class="card alert-card hidden">
-            <strong>Open Food Facts(식품 DB)에서 이 바코드를 찾지 못했어요.</strong>
-            <p>잡화·뷰티·피규어는 아래 버튼으로 바코드 번호를 1초 만에 확인한 뒤, 상품명을 붙여넣어 주세요.</p>
+            <strong>이 바코드를 공개 DB(식품·뷰티·생활용품)에서 찾지 못했어요.</strong>
+            <p>옷·신발·가방 같은 <b>식품 외 상품</b>일 수 있어요 — 아래 <b>사진 스캔</b>으로 가격택이나 제품을 찍어 보세요!</p>
+            <div class="btn-row notfound-actions">
+              <button id="btnNotFoundCapture" class="btn btn-primary" type="button">📷 가격택·제품 찍기</button>
+              <button id="btnNotFoundPick" class="btn btn-secondary" type="button">🖼 앨범에서 선택</button>
+            </div>
           </div>
 
           <!-- ✨ AI 상품 한눈에 보기 -->
@@ -207,6 +269,20 @@
               <p id="aiSummaryErrorText" class="hint"></p>
               <button id="btnAiRetry" class="btn btn-ghost btn-sm" type="button">다시 정리</button>
             </div>
+          </div>
+
+          <!-- 크림(KREAM) 시세 바로 검색 — 사진 인식한 패션 상품일 때 최상단 -->
+          <div id="kreamQuickCard" class="card kream-card hidden">
+            <div class="card-head">
+              <h3 class="card-title">🧢 크림(KREAM) 시세 바로 검색</h3>
+              <span class="badge badge-accent">패션</span>
+            </div>
+            <p class="hint">찍은 사진에서 읽은 브랜드·모델명으로 크림 검색어를 채웠어요. 필요하면 고쳐서 다시 검색하세요.</p>
+            <div class="input-row">
+              <input id="kreamQuery" class="input" type="text" autocomplete="off" placeholder="예: Supreme Box Logo Hoodie" aria-label="크림 검색어">
+              <button id="btnKreamSearch" class="btn btn-primary" type="button">검색</button>
+            </div>
+            <p id="kreamHint" class="hint"></p>
           </div>
 
           <!-- 한국 가격 비교 -->
@@ -527,14 +603,14 @@
             <button id="btnResetSettings" class="btn btn-ghost" type="button">설정 초기화</button>
             <button id="btnClearSaved2" class="btn btn-ghost danger" type="button">보관함 비우기</button>
           </div>
-          <p class="hint app-version">옌스캔 v1.0.6 · 모바일 PWA</p>
+          <p class="hint app-version">옌스캔 v1.0.8 · 모바일 PWA</p>
         </div>
       </section>
     </main>
 
     <footer class="app-footer">
       <p>이 페이지는 쿠팡 파트너스 활동의 일환으로, 이에 따른 일정액의 수수료를 제공받습니다.</p>
-      <p class="footer-dim">일본 상품 정보: Open Food Facts · 환율: open.er-api.com · 데이터는 이 기기에만 저장</p>
+      <p class="footer-dim">일본 상품 정보: Open Food Facts · Open Beauty Facts · Open Products Facts · 옷·잡화 사진 인식: Google Gemini · 환율: open.er-api.com · 데이터는 이 기기에만 저장</p>
     </footer>
 
     <nav class="tabbar" aria-label="주요 메뉴">
